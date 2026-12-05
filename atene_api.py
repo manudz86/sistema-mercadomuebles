@@ -3,9 +3,11 @@
 Por ahora solo se usa desde scripts de prueba contra STAGING: las escrituras (crear orden,
 cambiar estado) se niegan si ATENE_BASE_URL no es staging, salvo ATENE_PERMITIR_PROD=1.
 
-Bultos: cada producto vendido se expande a sus componentes (productos_compuestos →
-componentes → productos_base) y cada base de 140/150 de ancho va en 2 mitades (2 bultos
-de ancho/2 y peso/2). Las medidas salen de productos_base (cm / gramos).
+Bultos: misma lógica que el cotizador de envíos (_armar_bultos_cotizador en app.py /
+armar_bultos_zipnova en tienda_bp): cada sommier se expande a sus componentes (una base o
+colchón por bulto, según cantidad_necesaria), las almohadas incluidas en un combo no son
+bulto propio sino que suman peso a un único bulto "Patas y accesorios" (30x20x10, 1 kg por
+sommier). Medidas y pesos de productos_base (cm / gramos), con los mismos defaults.
 """
 import time
 from collections import OrderedDict
@@ -15,7 +17,9 @@ import requests
 from dotenv import dotenv_values
 
 ENV_PATH = '/home/cannon/app/config/.env'
-ANCHO_BASE_PARTIDA = 140          # bases de este ancho o más vienen en 2 mitades
+PATAS_PESO_G = 1000               # = ZIPNOVA_PATAS_PESO del cotizador
+SKUS_ALMOHADA = {'CLASICA', 'SUBLIME', 'CERVICAL', 'RENOVATION', 'PLATINO', 'DORAL', 'DUAL',
+                 'EXCLUSIVE', 'TRIANGULO', 'TRIANGULOX2', 'CONTOUR'}   # = cotizador
 _tok = {'v': None, 'exp': 0}
 
 
@@ -66,52 +70,60 @@ def _db():
                            cursorclass=pymysql.cursors.DictCursor)
 
 
-def _bultos_de_base(pb):
-    """Bultos físicos de un productos_base: [(nombre, alto, ancho, largo, kg)]."""
-    alto, ancho, largo = pb['alto_cm'], pb['ancho_cm'], pb['largo_cm']
-    if not (alto and ancho and largo and pb['peso_gramos']):
-        raise ValueError(f"{pb['sku']}: faltan medidas o peso en productos_base")
-    kg = pb['peso_gramos'] / 1000
-    if pb['tipo'] == 'base' and ancho >= ANCHO_BASE_PARTIDA:
-        mitad = f"{pb['nombre']} (mitad)"
-        return [(mitad, alto, ancho / 2, largo, kg / 2)] * 2
-    return [(pb['nombre'], alto, ancho, largo, kg)]
-
-
 def bultos_de_venta(venta_id, cur=None):
     """Lista de productos para Atene, uno por tipo de bulto (parts=1, packing separado).
-    El valor declarado de cada línea se reparte entre sus bultos por peso."""
+    Bultos = los del cotizador de envíos. El valor declarado de cada unidad vendida se
+    reparte entre sus bultos por peso (la parte de patas/almohadas va al bulto de patas)."""
     cur = cur or _db().cursor()
     cur.execute("SELECT sku, cantidad, precio_unitario FROM items_venta WHERE venta_id=%s", (venta_id,))
     items = cur.fetchall()
     if not items:
         raise ValueError(f'venta {venta_id} sin items')
     agrup = OrderedDict()
+    patas_g, patas_precio = 0, 0
+
+    def _sumar(sku_b, nombre, alto, ancho, largo, gramos, precio, sku_venta):
+        k = (sku_b, alto, ancho, largo, gramos)
+        if k not in agrup:
+            agrup[k] = {'name': nombre[:100], 'description': f'{sku_b} (venta {sku_venta})',
+                        'height': alto, 'width': ancho, 'length': largo,
+                        'weight': round(gramos / 1000, 3), 'price': 0, 'quantity': 0, 'parts': 1}
+        agrup[k]['quantity'] += 1
+        agrup[k]['price'] = max(agrup[k]['price'], max(1, round(precio)))
+
     for it in items:
-        sku = it['sku'].upper()
+        sku = it['sku'].strip().upper()
         cur.execute("SELECT c.cantidad_necesaria cant, pb.* FROM productos_compuestos pc "
                     "JOIN componentes c ON c.producto_compuesto_id=pc.id "
                     "JOIN productos_base pb ON pb.id=c.producto_base_id WHERE pc.sku=%s", (sku,))
         comps = cur.fetchall()
-        if not comps:
-            cur.execute("SELECT 1 cant, pb.* FROM productos_base pb WHERE pb.sku=%s", (sku,))
-            comps = cur.fetchall()
-        if not comps:
-            raise ValueError(f'{sku}: no está en productos_base ni productos_compuestos')
-        bultos = []                                   # bultos de UNA unidad vendida
-        for pb in comps:
-            for b in _bultos_de_base(pb):
-                bultos += [(pb['sku'],) + b] * int(pb['cant'] or 1)
-        kg_tot = sum(b[5] for b in bultos) or 1
-        for sku_b, nombre, alto, ancho, largo, kg in bultos:
-            precio = max(1, round(float(it['precio_unitario']) * kg / kg_tot))
-            k = (sku_b, nombre, alto, ancho, largo, kg)
-            if k not in agrup:
-                agrup[k] = {'name': nombre[:100], 'description': f'{sku_b} (venta {sku})',
-                            'height': alto, 'width': ancho, 'length': largo,
-                            'weight': round(kg, 2), 'price': 0, 'quantity': 0, 'parts': 1}
-            agrup[k]['quantity'] += int(it['cantidad'])
-            agrup[k]['price'] = max(agrup[k]['price'], precio)
+        for _ in range(int(it['cantidad'])):
+            if comps:                                 # sommier / combo
+                fisicos, extra_g = [], PATAS_PESO_G
+                for c in comps:
+                    cant = int(c['cant'] or 1)
+                    if c['sku'] in SKUS_ALMOHADA:
+                        extra_g += (c['peso_gramos'] or 0) * cant
+                        continue
+                    alto_def = 21 if c['sku'].startswith('BASE_') else 27
+                    fisicos += [(c['sku'], c['nombre'], c['alto_cm'] or alto_def, c['ancho_cm'] or 100,
+                                 c['largo_cm'] or 190, max(10, c['peso_gramos'] or 20000))] * cant
+                tot_g = sum(f[5] for f in fisicos) + extra_g
+                for f in fisicos:
+                    _sumar(*f, float(it['precio_unitario']) * f[5] / tot_g, sku)
+                patas_g += extra_g
+                patas_precio += float(it['precio_unitario']) * extra_g / tot_g
+            else:                                     # colchón o producto simple
+                cur.execute("SELECT sku, nombre, alto_cm, ancho_cm, largo_cm, peso_gramos "
+                            "FROM productos_base WHERE sku=%s", (sku,))
+                pb = cur.fetchone()
+                if not pb:
+                    raise ValueError(f'{sku}: no está en productos_base ni productos_compuestos')
+                _sumar(pb['sku'], pb['nombre'], pb['alto_cm'] or 27, pb['ancho_cm'] or 100,
+                       pb['largo_cm'] or 190, max(10, pb['peso_gramos'] or 20000),
+                       float(it['precio_unitario']), sku)
+    if patas_g:
+        _sumar('PATAS', 'Patas y accesorios', 30, 20, 10, max(10, int(patas_g)), patas_precio, 'sommier')
     return list(agrup.values())
 
 
