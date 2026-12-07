@@ -538,9 +538,13 @@ function seleccionarMetodo(metodo) {
     window.location.href = "{{ mp_init_point }}";
     return;
   }
-  // MP 12 cuotas en mobile: redirige a Checkout Pro de la preference de 12
-  if (metodo === 'mp12' && isMobile) {
-    window.location.href = "{{ init_point_12 }}";
+  // MP 12 cuotas (mobile y desktop): siempre Checkout Pro de la preference de 12, que exige
+  // iniciar sesión en MP (wallet_purchase). El Brick de tarjeta sin login quedó deshabilitado
+  // por fraude con tarjetas robadas pagando como invitado (07/12/2026).
+  if (metodo === 'mp12') {
+    var ip12 = "{{ init_point_12 or '' }}";
+    if (ip12) { window.location.href = ip12; }
+    else { alert('No pudimos iniciar el pago en 12 cuotas. Probá de nuevo en unos minutos o elegí otro medio de pago.'); }
     return;
   }
   // MP 3 cuotas en mobile: redirige a Checkout Pro de la preference de 3

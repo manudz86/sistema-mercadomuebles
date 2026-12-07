@@ -17,7 +17,7 @@ for a in sys.argv[1:]:
     ids += open(a[1:]).read().split() if a.startswith('@') else [a]
 mp = dotenv_values('/home/cannon/app/config/.env').get('MP_ACCESS_TOKEN', '')
 ml = ml_token()
-print(f"{'pago':<14}{'fecha':<12}{'cuotas':>6}  {'tipo cuenta':<12}{'alta cuenta':<12}{'tarjeta':<18}{'ip':<17}email")
+print(f"{'pago':<14}{'fecha':<12}{'cuotas':>6}  {'tipo cuenta':<12}{'canal':<13}{'tarjeta':<18}{'ip':<17}email")
 for pid in ids:
     p = requests.get(f'https://api.mercadopago.com/v1/payments/{pid}',
                      headers={'Authorization': f'Bearer {mp}'}, timeout=30).json()
@@ -29,5 +29,5 @@ for pid in ids:
     card = p.get('card') or {}
     tarjeta = f"{card.get('first_six_digits')}…{card.get('last_four_digits')}" if card else p.get('payment_type_id')
     print(f"{pid:<14}{(p.get('date_created') or '')[:10]:<12}{p.get('installments') or '':>6}  "
-          f"{u.get('user_type') or '?':<12}{(u.get('registration_date') or '')[:10]:<12}{tarjeta:<18}"
+          f"{u.get('user_type') or '?':<12}{(p.get('point_of_interaction') or {}).get('type') or '-':<13}{tarjeta:<18}"
           f"{(p.get('additional_info') or {}).get('ip_address') or '':<17}{payer.get('email')}")

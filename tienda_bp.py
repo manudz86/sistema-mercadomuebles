@@ -6710,6 +6710,9 @@ def checkout():
                 'statement_descriptor': 'MERCADOMUEBLES',
                 'external_reference':   pedido_ref,
                 'payer':                payer_data,
+                # Exige iniciar sesión en MP para pagar (no permite pagar como invitado):
+                # fraude con tarjetas robadas en 12 cuotas como guest, 07/12/2026.
+                'purpose':              'wallet_purchase',
                 'payment_methods': {
                     'installments':         12,
                     'default_installments': 12,
@@ -6957,7 +6960,13 @@ def pago_ejecutar():
 @tienda_bp.route('/pago/ejecutar-12', methods=['POST'])
 def pago_ejecutar_12():
     """Checkout Bricks — pago MP en 12 cuotas (con recargo). El monto y las
-    cuotas son autoritativos del server. Registra por el webhook /webhook/mp."""
+    cuotas son autoritativos del server. Registra por el webhook /webhook/mp.
+    DESHABILITADO (07/12/2026): cobra la tarjeta sin cuenta MP (invitado); las 12 cuotas
+    van solo por la preference con wallet_purchase (login obligatorio)."""
+    logger.warning(f"[pago_ejecutar_12] bloqueado (12 cuotas solo con login MP) ip={request.remote_addr}")
+    return jsonify({'status': 'error',
+                    'error': 'El pago en 12 cuotas se hace iniciando sesión en Mercado Pago.',
+                    'redirect_url': '/tienda/pago/error'}), 403
     data       = request.get_json() or {}
     sdk        = get_mp_sdk()
     base_url   = os.getenv('APP_BASE_URL', 'https://sistema.mercadomuebles.com.ar')
