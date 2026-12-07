@@ -35,5 +35,21 @@ campos = {
     'ref externa': p.get('external_reference'), 'descripción': p.get('description'),
     'statement': p.get('statement_descriptor'),
 }
+ai = p.get('additional_info') or {}
+campos.update({
+    'pagador (crudo)': {k: payer.get(k) for k in ('id', 'type', 'email', 'first_name', 'last_name',
+                                                   'identification', 'phone', 'entity_type')},
+    'cuenta MP que pagó': (p.get('collector_id'), p.get('payer_id') if 'payer_id' in p else None),
+    'operación / producto': (p.get('operation_type'), (p.get('point_of_interaction') or {}).get('type'),
+                             (p.get('point_of_interaction') or {}).get('sub_type')),
+    'ip / navegador': (ai.get('ip_address'), (ai.get('payer') or {}).get('registration_date'),
+                       ai.get('device')),
+    'payer adicional': ai.get('payer'),
+    '3DS / autenticación': (p.get('three_ds_info'), p.get('authorization_code')),
+    'metadata': p.get('metadata'),
+})
 for k, v in campos.items():
     print(f'{k:<28} {v}')
+if '--crudo' in sys.argv:
+    import json
+    print(json.dumps(p, ensure_ascii=False, indent=1)[:12000])
