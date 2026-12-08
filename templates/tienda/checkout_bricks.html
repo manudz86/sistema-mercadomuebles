@@ -533,8 +533,9 @@ function seleccionarMetodo(metodo) {
       fbq('track', 'AddPaymentInfo', { currency: 'ARS', value: {{ (total or 0) | round(2) }} });
     }
   } catch(e) {}
-  // En mobile, MP redirige directo a Checkout Pro (no se renderiza el Brick)
-  if (metodo === 'mp' && isMobile) {
+  // MP (mobile y desktop): siempre Checkout Pro, que exige iniciar sesión en MP
+  // (wallet_purchase). El Brick de tarjeta sin login quedó deshabilitado (fraude 07/12/2026).
+  if (metodo === 'mp') {
     window.location.href = "{{ mp_init_point }}";
     return;
   }
@@ -547,9 +548,11 @@ function seleccionarMetodo(metodo) {
     else { alert('No pudimos iniciar el pago en 12 cuotas. Probá de nuevo en unos minutos o elegí otro medio de pago.'); }
     return;
   }
-  // MP 3 cuotas en mobile: redirige a Checkout Pro de la preference de 3
-  if (metodo === 'mp3' && isMobile) {
-    window.location.href = "{{ init_point_mp3 }}";
+  // MP 3 cuotas (mobile y desktop): siempre Checkout Pro de la preference de 3 (login MP)
+  if (metodo === 'mp3') {
+    var ip3 = "{{ init_point_mp3 or '' }}";
+    if (ip3) { window.location.href = ip3; }
+    else { alert('No pudimos iniciar el pago en 3 cuotas. Probá de nuevo en unos minutos o elegí otro medio de pago.'); }
     return;
   }
 

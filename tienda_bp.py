@@ -6775,6 +6775,8 @@ def checkout():
                 'statement_descriptor': 'MERCADOMUEBLES',
                 'external_reference':   pedido_ref,
                 'payer':                payer_data,
+                # Exige iniciar sesión en MP (no permite pagar como invitado): fraude 07/12/2026.
+                'purpose':              'wallet_purchase',
                 'payment_methods': {
                     'installments':         3,
                     'default_installments': 3,
@@ -6857,7 +6859,13 @@ def pago_ejecutar():
     Recibe formData del onSubmit del Brick, llama a la API de MP y devuelve
     la URL a la que debe redirigir el frontend.
     El webhook /webhook/mp sigue siendo el que registra la venta en DB.
+    DESHABILITADO (08/12/2026): cobra la tarjeta sin cuenta MP (invitado). MP va solo por
+    Checkout Pro con wallet_purchase (login obligatorio).
     """
+    logger.warning(f"[pago_ejecutar] bloqueado (MP solo con login) ip={request.remote_addr}")
+    return jsonify({'status': 'error',
+                    'error': 'El pago con Mercado Pago se hace iniciando sesión en Mercado Pago.',
+                    'redirect_url': '/tienda/pago/error'}), 403
     data = request.get_json() or {}
 
     sdk      = get_mp_sdk()
@@ -7052,7 +7060,13 @@ def pago_ejecutar_12():
 @tienda_bp.route('/pago/ejecutar-3-mp', methods=['POST'])
 def pago_ejecutar_3_mp():
     """Checkout Bricks — pago MP en 3 cuotas (con recargo). El monto y las
-    cuotas son autoritativos del server. Registra por el webhook /webhook/mp."""
+    cuotas son autoritativos del server. Registra por el webhook /webhook/mp.
+    DESHABILITADO (08/12/2026): cobra la tarjeta sin cuenta MP (invitado); las 3 cuotas
+    van solo por la preference con wallet_purchase (login obligatorio)."""
+    logger.warning(f"[pago_ejecutar_3_mp] bloqueado (3 cuotas solo con login MP) ip={request.remote_addr}")
+    return jsonify({'status': 'error',
+                    'error': 'El pago en 3 cuotas se hace iniciando sesión en Mercado Pago.',
+                    'redirect_url': '/tienda/pago/error'}), 403
     data       = request.get_json() or {}
     sdk        = get_mp_sdk()
     base_url   = os.getenv('APP_BASE_URL', 'https://sistema.mercadomuebles.com.ar')
