@@ -103,7 +103,8 @@ PROVINCIAS = {
 }
 
 # payment_method_id de Payway -> Credit Card Type de ClearSale
-MARCAS_PW = {1: 3, 104: 2, 65: 4, 63: 4}       # Visa, Mastercard, resto "otros"
+MARCAS_PW = {1: 3, 104: 2, 65: 4, 63: 4,       # Visa, Mastercard, resto "otros"
+             31: 3, 105: 2}                     # Visa Débito, MC Debit (Payway 1 pago)
 
 # CustomFields. El "Type" NO es el ID del campo en el catálogo de ClearSale
 # (planilla customfields_types.xlsx): es un enum chico de tipo de dato, y 1 es

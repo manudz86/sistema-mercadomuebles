@@ -22390,6 +22390,9 @@ def _config_tienda_ctx():
     mp_12_enabled = bool(mp12_row and mp12_row['valor'] == '1')
     mp3_row = query_one("SELECT valor FROM configuracion WHERE clave='mp_3_enabled'")
     mp_3_enabled = bool(mp3_row and mp3_row['valor'] == '1')
+    # Payway 1 pago (débito o crédito, sin recargo). Default OFF.
+    pw1_row = query_one("SELECT valor FROM configuracion WHERE clave='payway_1_enabled'")
+    payway_1_enabled = bool(pw1_row and pw1_row['valor'] == '1')
 
     fa_row  = query_one("SELECT valor FROM configuracion WHERE clave='flete_almohadas_caba'")
     fa6_row = query_one("SELECT valor FROM configuracion WHERE clave='flete_almohadas_caba_6plus'")
@@ -22413,6 +22416,7 @@ def _config_tienda_ctx():
         getnet_enabled = getnet_enabled,
         mp_12_enabled  = mp_12_enabled,
         mp_3_enabled   = mp_3_enabled,
+        payway_1_enabled = payway_1_enabled,
         flete_almohadas       = flete_almohadas,
         flete_almohadas_6plus = flete_almohadas_6plus,
     )
@@ -22696,7 +22700,7 @@ def productos_evento_preview():
 def productos_medio_toggle():
     """Prende/apaga un medio de pago desde el catálogo. Allowlist de claves."""
     PERMITIDAS = {'payway_enabled', 'payway_6_enabled', 'getnet_enabled',
-                  'mp_12_enabled', 'mp_3_enabled'}
+                  'mp_12_enabled', 'mp_3_enabled', 'payway_1_enabled'}
     clave = request.form.get('clave', '').strip()
     valor = '1' if request.form.get('valor', '').strip() in ('1', 'true', 'on') else '0'
     if clave not in PERMITIDAS:

@@ -2715,6 +2715,12 @@ def payway_6_activo():
     return _flag_activo('payway_6_enabled')
 
 
+def payway_1_activo():
+    """Payway en 1 pago, débito o crédito (sin recargo). Default OFF; se prende desde
+    Configuración → Medios de pago."""
+    return _flag_activo('payway_1_enabled')
+
+
 def calc_cuotas_producto(precio, sku=None):
     """calc_cuotas para la página de producto: la de '3 cuotas' usa el MENOR
     coeficiente entre los medios de 3 cuotas ACTIVOS (Payway 3c / MercadoPago 3c)."""
@@ -6624,6 +6630,8 @@ def checkout():
         # 3 cuotas: en días de promo el coef es 1.0 (mismo helper que usa el cobro real)
         total_pw_3       = round(total_a_pagar * get_coef_3_payway())
         total_pw_6       = round(total_a_pagar * get_coef_6_payway())
+        total_pw_1       = round(total_a_pagar)          # Payway 1 pago: sin recargo
+        payway_1_enabled = payway_1_activo()
         payway_api_url = os.getenv('PAYWAY_API_URL', 'https://live.decidir.com/api/v2')
         # SDK JS de Payway: sandbox usa developers.decidir.com, prod usa live.decidir.com
         payway_sdk_url = 'https://developers.decidir.com/static/v2.6.4/decidir.js' \
@@ -6832,6 +6840,9 @@ def checkout():
             total_6_fmt      = format_price(total_pw_6),
             total_pw_3       = total_pw_3,
             total_pw_6       = total_pw_6,
+            total_pw_1       = total_pw_1,
+            total_1_fmt      = format_price(total_pw_1),
+            payway_1_enabled = payway_1_enabled,
             getnet_enabled   = getnet_enabled,
             payway_6_enabled = payway_6_enabled,
             payway_enabled   = payway_enabled,
@@ -7759,6 +7770,15 @@ def pago_payway():
     # 3 y 6 cuotas, son promos bancarias que no aplican a Amex ni Cabal: con
     # esas el emisor rechazaba y el comprador veia un error sin explicacion.
     tarjetas_ok = {1, 104}
+    # 1 pago (flag payway_1_enabled): débito o crédito, sin recargo.
+    # 31 = Visa Débito, 105 = MC Debit Payway (catálogo /payment-methods de Payway).
+    if installments == 1:
+        if not payway_1_activo():
+            return jsonify({'status': 'error',
+                            'msg': 'El pago en 1 cuota con tarjeta no está disponible en este momento.'}), 400
+        tarjetas_ok = {1, 104, 31, 105}
+    elif installments not in (3, 6):
+        return jsonify({'status': 'error', 'msg': 'Cantidad de cuotas no válida.'}), 400
     if payment_method_id not in tarjetas_ok:
         return jsonify({'status': 'error',
                         'msg': 'Medio de pago no disponible. Usá Visa o Mastercard de crédito.'}), 400
@@ -7835,7 +7855,8 @@ def pago_payway():
     coef_3, coef_6    = get_coeficientes_cuotas()
     # 3 cuotas: mismo helper que la vitrina del checkout (en días de promo = 1.0),
     # así el monto mostrado y el cobrado no pueden divergir.
-    coef              = get_coef_3_payway() if installments == 3 else get_coef_6_payway()
+    coef              = 1.0 if installments == 1 else \
+                        (get_coef_3_payway() if installments == 3 else get_coef_6_payway())
     total_productos   = subtotal_carrito(cart_items)
 
     # Cupón: aplica solo a productos (no al flete) y solo a los elegibles —

@@ -88,6 +88,19 @@
         </div>
       </label>
 
+      {% if payway_1_enabled %}
+      <!-- Opcion Payway 1 pago: debito o credito, sin recargo (flag payway_1_enabled) -->
+      <label id="opt-pw1" onclick="seleccionarMetodo('pw1')"
+        style="display:flex; align-items:center; gap:14px; border:2px solid #ddd; border-radius:10px; padding:14px 16px; cursor:pointer; background:#fff; color:#333; transition:all 0.2s;">
+        <input type="radio" name="metodo_pago" value="pw1" style="display:none;">
+        <span class="card-icon" style="font-size:1.4rem; color:#003087;">💳</span>
+        <div>
+          <div style="font-weight:700; font-size:0.95rem;">Tarjeta de débito o crédito · 1 pago</div>
+          <div class="card-sub" style="font-size:0.78rem; color:#888;">Total {{ total_1_fmt }} · Visa y Mastercard</div>
+        </div>
+      </label>
+      {% endif %}
+
       {% if payway_enabled %}
       <!-- Opcion Payway 3 cuotas -->
       <label id="opt-pw3" onclick="seleccionarMetodo('pw3')"
@@ -227,6 +240,16 @@
         <div style="font-size:0.72rem; color:#666; margin-top:5px;">
           Se completa solo con los primeros números de la tarjeta.
         </div>
+      </div>
+
+      <!-- Solo en 1 pago: debito o credito. Con el BIN no se distingue y Payway
+           usa otro payment_method_id para debito (31 Visa / 105 Mastercard). -->
+      <div id="pw-debcred-wrap" style="display:none; margin-bottom:14px;">
+        <label style="display:block; font-size:0.85rem; font-weight:600; color:#444; margin-bottom:5px;">¿Es de débito o de crédito?</label>
+        <select id="pw-debcred" style="width:100%; padding:11px 14px; border:1px solid #ddd; border-radius:8px; font-size:0.95rem; background:#fff;">
+          <option value="credito">Crédito</option>
+          <option value="debito">Débito</option>
+        </select>
       </div>
 
       <!-- Vencimiento y CVV -->
@@ -507,6 +530,15 @@ var urlCarrito = "{{ url_carrito }}";
 var paywayPublicKey = "{{ payway_public_key }}";
 var totalPW3 = {{ total_pw_3 | int }};
 var totalPW6 = {{ total_pw_6 | int }};
+var totalPW1 = {{ (total_pw_1 or 0) | int }};
+// Payway: cuotas y total segun la opcion elegida (pw1 = 1 pago debito/credito)
+function pwCuotas() { return metodoActual === 'pw3' ? 3 : (metodoActual === 'pw1' ? 1 : 6); }
+function pwTotal()  { return metodoActual === 'pw3' ? totalPW3 : (metodoActual === 'pw1' ? totalPW1 : totalPW6); }
+function pwTextoBoton() {
+  var c = pwCuotas(), t = pwTotal();
+  return c === 1 ? 'Pagar $' + Math.round(t).toLocaleString('es-AR')
+                 : 'Pagar ' + c + ' cuotas de $' + Math.round(t / c).toLocaleString('es-AR');
+}
 var totalMP12 = {{ total_12 | int }};
 var totalMP3 = {{ total_mp3 | int }};
 var getnetCreando = false;
@@ -517,12 +549,13 @@ var cardColors = {
   'mp':        { border: '#009ee3', bg: '#009ee3' },
   'pw3':       { border: '#003087', bg: '#003087' },
   'pw6':       { border: '#003087', bg: '#003087' },
+  'pw1':       { border: '#003087', bg: '#003087' },
   'getnet':    { border: '#EC0000', bg: '#EC0000' },
   'mp12':      { border: '#009ee3', bg: '#009ee3' },
   'mp3':       { border: '#009ee3', bg: '#009ee3' },
 };
 
-var cardIds = ['opt-mp-wallet', 'opt-mp', 'opt-pw3', 'opt-pw6', 'opt-getnet', 'opt-mp12', 'opt-mp3'];
+var cardIds = ['opt-mp-wallet', 'opt-mp', 'opt-pw1', 'opt-pw3', 'opt-pw6', 'opt-getnet', 'opt-mp12', 'opt-mp3'];
 
 // ── Selector de método ────────────────────────────────────────────────────────
 function seleccionarMetodo(metodo) {
@@ -631,12 +664,11 @@ function seleccionarMetodo(metodo) {
     iniciarGetNet();
   } else {
     pwSection.style.display = 'block';
-    // Actualizar texto del boton segun cuotas
-    var cuotas = metodo === 'pw3' ? 3 : 6;
-    var total  = metodo === 'pw3' ? totalPW3 : totalPW6;
-    var cuota  = Math.round(total / cuotas);
-    document.getElementById('pw-btn-text').textContent =
-      'Pagar ' + cuotas + ' cuotas de $' + cuota.toLocaleString('es-AR');
+    // Debito/credito solo en 1 pago
+    var dcWrap = document.getElementById('pw-debcred-wrap');
+    if (dcWrap) dcWrap.style.display = metodo === 'pw1' ? 'block' : 'none';
+    // Actualizar texto del boton segun cuotas (metodoActual ya es el elegido)
+    document.getElementById('pw-btn-text').textContent = pwTextoBoton();
   }
 }
 
@@ -952,8 +984,9 @@ function marcaPorBin(numero) {
     // momento. Antes el selector quedaba en Visa en silencio y el comprador se
     // enteraba recien con un rechazo generico del emisor.
     if (!encontrada && aviso && inp.value.replace(/\D/g, '').length >= 6) {
-      aviso.textContent = 'Esta tarjeta no participa de la promoción. '
-                        + 'Solo Visa y Mastercard de crédito bancarias.';
+      aviso.textContent = metodoActual === 'pw1'
+        ? 'Por ahora solo aceptamos Visa y Mastercard (débito o crédito).'
+        : 'Esta tarjeta no participa de la promoción. Solo Visa y Mastercard de crédito bancarias.';
       aviso.style.display = 'block';
     }
   });
@@ -1035,7 +1068,12 @@ document.getElementById('pw-btn').addEventListener('click', function(e) {
 
   var bin    = cardNumber.substring(0, 6);
   var pmId   = parseInt(document.getElementById('pw-card-type').value);
-  var cuotas = metodoActual === 'pw3' ? 3 : 6;
+  var cuotas = pwCuotas();
+  // 1 pago con debito: Visa 1 -> 31 (Visa Debito), Mastercard 104 -> 105 (MC Debit)
+  var dcSel = document.getElementById('pw-debcred');
+  if (cuotas === 1 && dcSel && dcSel.value === 'debito') {
+    pmId = pmId === 104 ? 105 : (pmId === 1 ? 31 : pmId);
+  }
 
   // Tokenizar directamente contra la API de Payway
   var tokenBody = {
@@ -1120,9 +1158,7 @@ document.getElementById('pw-btn').addEventListener('click', function(e) {
     errDiv.textContent   = msg;
     errDiv.style.display = 'block';
     btn.disabled         = false;
-    var c = metodoActual === 'pw3' ? 3 : 6;
-    var t = metodoActual === 'pw3' ? totalPW3 : totalPW6;
-    btnText.textContent = 'Pagar ' + c + ' cuotas de $' + Math.round(t/c).toLocaleString('es-AR');
+    btnText.textContent = pwTextoBoton();
   });
 });
 

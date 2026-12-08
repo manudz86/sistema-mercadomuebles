@@ -358,6 +358,11 @@
         <div class="col-auto ms-auto d-flex align-items-center gap-3 flex-wrap">
           <div class="form-check form-switch m-0">
             <input class="form-check-input medio-toggle" type="checkbox" role="switch"
+                   id="toggle-payway1" data-clave="payway_1_enabled" {% if payway_1_enabled %}checked{% endif %}>
+            <label class="form-check-label small" for="toggle-payway1">Payway 1 pago (débito/crédito)</label>
+          </div>
+          <div class="form-check form-switch m-0">
+            <input class="form-check-input medio-toggle" type="checkbox" role="switch"
                    id="toggle-payway" data-clave="payway_enabled" {% if payway_enabled %}checked{% endif %}>
             <label class="form-check-label small" for="toggle-payway">Payway 3 cuotas</label>
           </div>
