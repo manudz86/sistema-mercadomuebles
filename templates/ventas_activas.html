@@ -935,6 +935,11 @@
                 <button class="btn btn-sm btn-primary"
                         onclick="confirmarAccion('{{ venta.id }}', 'proceso', '{{ venta.numero_venta }}')">
                     <i class="bi bi-arrow-right-circle"></i> Proceso</button>
+                {% if atene_cargar and venta.metodo_envio == 'Flex' and not (atene_flex or {}).get(venta.numero_venta|replace('ML-', '')) %}
+                <button type="button" class="btn btn-sm btn-outline-warning"
+                        onclick="enviarAtene(['{{ venta.id }}'], this)"
+                        title="Cargar en Atené y pasar a Proceso de envío">🚚 Enviar a Atené</button>
+                {% endif %}
                 <button class="btn btn-sm btn-success"
                         onclick="confirmarAccion('{{ venta.id }}', 'entregada', '{{ venta.numero_venta }}')">
                     <i class="bi bi-check-circle"></i> Entregada</button>
