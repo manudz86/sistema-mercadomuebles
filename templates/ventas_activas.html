@@ -403,6 +403,12 @@
                 <button type="button" class="btn btn-primary" onclick="pasarProcesoMultiple()">
                     <i class="bi bi-arrow-right-circle"></i> Pasar a Proceso
                 </button>
+                {% if atene_cargar %}
+                <button type="button" class="btn btn-warning" title="Cargar en Atené las Flex seleccionadas y pasarlas a Proceso de envío"
+                        onclick="enviarAtene(Array.from(document.querySelectorAll('.venta-checkbox-desktop:checked')).map(cb => cb.value), this)">
+                    🚚 Enviar a Atené
+                </button>
+                {% endif %}
                 <button type="button" class="btn btn-success" onclick="marcarEntregadasMultiple()">
                     <i class="bi bi-check-circle"></i> Marcar Entregadas
                 </button>
@@ -653,11 +659,9 @@
                                       title="Orden Atené {{ _at.id }}: {{ _at.status }} (ya retirada, sin etiqueta)">🚚 {{ _at.status }}</span>
                                 {% endif %}
                             {% elif atene_cargar and venta.metodo_envio == 'Flex' %}
-                                <form method="POST" action="{{ url_for('cargar_atene', venta_id=venta.id) }}" class="d-inline m-0"
-                                      onsubmit="this.querySelector('button').disabled=true;">
-                                    <button type="submit" class="btn btn-sm btn-outline-warning py-0 px-1" style="font-size:0.72rem;"
-                                            title="Cargar en Atené (solo si la entrega es hoy)">➕ Atené</button>
-                                </form>
+                                <button type="button" class="btn btn-sm btn-outline-warning py-0 px-1" style="font-size:0.72rem;"
+                                        onclick="enviarAtene(['{{ venta.id }}'], this)"
+                                        title="Cargar en Atené y pasar a Proceso de envío">🚚 Enviar a Atené</button>
                             {% endif %}
                         </div>
                         {% endif %}
@@ -1244,6 +1248,40 @@ function limpiarSeleccion() {
     document.querySelectorAll('.venta-checkbox-desktop, .venta-checkbox-mobile').forEach(cb => cb.checked = false);
     document.getElementById('selectAll').checked = false;
     actualizarContador();
+}
+
+// 🚚 Enviar a Atené: carga cada venta en Atené y, si la aceptó, la pasa a Proceso de envío.
+// Si la entrega prometida por ML no es hoy, pregunta antes de enviarla igual.
+async function _postAtene(id, forzar) {
+    const fd = new FormData();
+    if (forzar) fd.append('forzar', '1');
+    try {
+        const res = await fetch('/ventas/activas/' + id + '/enviar-atene', { method: 'POST', body: fd });
+        return await res.json();
+    } catch (e) {
+        return { ok: false, msg: 'Venta ' + id + ': ' + e };
+    }
+}
+
+async function enviarAtene(ids, boton) {
+    if (!ids || ids.length === 0) { alert('Seleccioná al menos una venta'); return; }
+    if (!confirm(`¿Enviar ${ids.length} venta(s) a Atené y pasarlas a Proceso de Envío?\n\n⚠️ Se descontará el stock.`)) return;
+    if (boton) { boton.disabled = true; boton.dataset.txt = boton.innerHTML; boton.innerHTML = '⏳ Enviando…'; }
+    const problemas = [];
+    for (const id of ids) {
+        let r = await _postAtene(id, false);
+        if (r.confirmar) {
+            if (confirm(r.msg + '\n\nAtené no maneja fechas: podría retirarla y entregarla antes.\n¿Enviar igual?')) {
+                r = await _postAtene(id, true);
+            } else {
+                problemas.push(r.msg + ' (no enviada)');
+                continue;
+            }
+        }
+        if (!r.ok) problemas.push(r.msg);
+    }
+    if (problemas.length) alert('Atené — revisar:\n\n' + problemas.join('\n'));
+    location.reload();
 }
 
 function pasarProcesoMultiple() {

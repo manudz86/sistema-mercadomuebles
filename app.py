@@ -1880,22 +1880,48 @@ def _atene_flex_ctx(ventas):
         return {}
 
 
-@app.route('/ventas/activas/<int:venta_id>/cargar-atene', methods=['POST'])
+@app.route('/ventas/activas/<int:venta_id>/enviar-atene', methods=['POST'])
 @login_required
-def cargar_atene(venta_id):
-    """Botón manual: carga la venta Flex en Atené (mismas reglas que la carga automática:
-    entrega hoy, no cargada, Flex de ML)."""
+def enviar_atene(venta_id):
+    """🚚 Enviar a Atené: carga la venta en Atené y, solo si Atené la aceptó, la pasa a Proceso de
+    envío con pasar_a_proceso (ClearSale + stock + descuento + aviso ML). Antes de tocar Atené se
+    repiten esos controles, para no dejar órdenes en Atené de ventas que no pueden despacharse.
+    Responde JSON para el JS de Ventas activas; form 'forzar=1' = entrega otro día confirmada."""
     import atene_flex as _atf
-    volver = request.referrer or url_for('ventas_activas')
+    venta = query_one('SELECT * FROM ventas WHERE id = %s', (venta_id,))
+    if not venta:
+        return jsonify(ok=False, msg=f'Venta {venta_id} no encontrada')
+    nv = venta['numero_venta']
+    if venta['estado_entrega'] != 'pendiente':
+        return jsonify(ok=False, msg=f'{nv}: ya no está en Ventas activas (actualizá la página)')
+    _bloquea, _motivo = clearsale_bloquea(venta, clearsale_modo_actual())
+    if _bloquea:
+        return jsonify(ok=False, msg=f'{nv}: {_motivo}')
+    conn = get_db_connection()
+    cur = conn.cursor()
     try:
-        r = _atf.cargar_venta(venta_id, origen='manual',
-                              usuario=getattr(current_user, 'username', None) or getattr(current_user, 'id', None))
+        cur.execute('SELECT * FROM items_venta WHERE venta_id = %s', (venta_id,))
+        hay_stock, errores = verificar_stock_disponible(cur, cur.fetchall(), venta['ubicacion_despacho'])
+    finally:
+        cur.close()
+        conn.close()
+    if not hay_stock:
+        return jsonify(ok=False, msg=f'{nv}: sin stock — ' + '; '.join(str(e) for e in errores))
+    try:
+        r = _atf.cargar_venta(venta_id, origen='manual', usuario=current_user.username,
+                              permitir_otro_dia=request.form.get('forzar') == '1')
     except Exception as e:
-        print(f'[atene] carga manual venta {venta_id}: {e!r}')
-        flash(f'Error cargando en Atené: {e}', 'error')
-        return redirect(volver)
-    flash(f"Atené: {r['msg']}", 'success' if r['ok'] else ('warning' if r['saltada'] else 'error'))
-    return redirect(volver)
+        print(f'[atene] enviar venta {venta_id}: {e!r}')
+        return jsonify(ok=False, msg=f'{nv}: error con Atené: {e}')
+    if r.get('confirmar'):
+        return jsonify(ok=False, confirmar=True, msg=f'{nv}: {r["msg"]}')
+    if not r.get('order_id'):
+        return jsonify(ok=False, msg=f'{nv}: {r["msg"]}')
+    pasar_a_proceso(venta_id)   # deja su propio flash (✅ pasada a proceso / ❌ motivo)
+    est = query_one('SELECT estado_entrega FROM ventas WHERE id = %s', (venta_id,))
+    paso = bool(est and est['estado_entrega'] == 'en_proceso')
+    return jsonify(ok=paso, order_id=r['order_id'],
+                   msg=f"{nv}: {r['msg']}" + ('' if paso else ' — pero NO pasó a Proceso de envío (ver aviso)'))
 
 
 @app.route('/ventas/activas/<int:venta_id>/etiqueta-atene')
@@ -20316,21 +20342,15 @@ def iniciar_scheduler():
         except Exception as e:
             print(f"[ADS] Error registrando la sincronización: {e}")
 
-        # Atené FlexSelect: carga de las Flex con entrega HOY a las 7:00 y cada hora hasta las 20:00
-        # (flag configuracion.atene_flex_auto) + estados de ML → Atené cada 30 min. Un solo worker
-        # por pasada (candado de zipnova_bp._con_lock).
+        # Atené FlexSelect: estados de ML → Atené cada 30 min de las órdenes cargadas con
+        # "Enviar a Atené". Un solo worker por pasada (candado de zipnova_bp._con_lock).
         try:
             import atene_flex as _atf
-            from zoneinfo import ZoneInfo as _ZI_at
             from datetime import datetime as _dt_at, timedelta as _td_at
-            scheduler.add_job(_atf.job_carga, 'cron', hour='7-20', minute=0,
-                              timezone=_ZI_at('America/Argentina/Buenos_Aires'),
-                              id='atene_carga', replace_existing=True, max_instances=1,
-                              misfire_grace_time=900)
             scheduler.add_job(_atf.job_estados, 'interval', minutes=30, id='atene_estados',
                               replace_existing=True, max_instances=1,
                               next_run_time=_dt_at.now() + _td_at(minutes=4))
-            print("[ATENE] Jobs agendados: carga Flex 7-20 hs cada hora, estados c/30 min")
+            print("[ATENE] Job agendado: estados ML → Atené c/30 min")
         except Exception as e:
             print(f"[ATENE] Error registrando jobs: {e}")
 
@@ -22487,9 +22507,6 @@ def _config_tienda_ctx():
     # Payway 1 pago (débito o crédito, sin recargo). Default OFF.
     pw1_row = query_one("SELECT valor FROM configuracion WHERE clave='payway_1_enabled'")
     payway_1_enabled = bool(pw1_row and pw1_row['valor'] == '1')
-    # Atené: carga automática de Flex. Sin la clave = prendida (ver atene_flex.auto_activo).
-    at_row = query_one("SELECT valor FROM configuracion WHERE clave='atene_flex_auto'")
-    atene_flex_auto = not (at_row and at_row['valor'] == '0')
 
     fa_row  =query_one("SELECT valor FROM configuracion WHERE clave='flete_almohadas_caba'")
     fa6_row = query_one("SELECT valor FROM configuracion WHERE clave='flete_almohadas_caba_6plus'")
@@ -22514,7 +22531,6 @@ def _config_tienda_ctx():
         mp_12_enabled  = mp_12_enabled,
         mp_3_enabled   = mp_3_enabled,
         payway_1_enabled = payway_1_enabled,
-        atene_flex_auto  = atene_flex_auto,
         flete_almohadas       = flete_almohadas,
         flete_almohadas_6plus = flete_almohadas_6plus,
     )
@@ -22798,7 +22814,7 @@ def productos_evento_preview():
 def productos_medio_toggle():
     """Prende/apaga un medio de pago desde el catálogo. Allowlist de claves."""
     PERMITIDAS = {'payway_enabled', 'payway_6_enabled', 'getnet_enabled',
-                  'mp_12_enabled', 'mp_3_enabled', 'payway_1_enabled', 'atene_flex_auto'}
+                  'mp_12_enabled', 'mp_3_enabled', 'payway_1_enabled'}
     clave = request.form.get('clave', '').strip()
     valor = '1' if request.form.get('valor', '').strip() in ('1', 'true', 'on') else '0'
     if clave not in PERMITIDAS:

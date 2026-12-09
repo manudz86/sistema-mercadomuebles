@@ -1,15 +1,20 @@
-"""Ventas Flex de ML → Atené Logistic (servicio FlexSelect). Carga automática y manual + estados.
+"""Ventas → Atené Logistic: botón "Enviar a Atené" (manual, por venta o varias) + estados.
 
-Reglas de carga (automática a las 7:00 y cada hora hasta las 20:00 AR, y botón manual):
-  - venta de ML, método Flex, pendiente en Ventas activas, no cancelada;
-  - el envío de ML es Flex (self_service), no despachado/cancelado, y la fecha de entrega que
-    prometió ML (estimated_delivery_time) es HOY (hora AR). Las de otro día se cargan su día;
-  - zona cubierta por Atené (cubre_zona: por ahora todas, el filtro se define después);
-  - no cargada ya (tabla atene_envios). Si el alta falla queda la fila con error y se reintenta
-    en la próxima pasada (hasta MAX_INTENTOS).
-La etiqueta de ML se adjunta si ML ya la entrega (ready_to_ship); si no, la orden va sin ella
-(es opcional para Atené). Estados: cada 30 min se informa a Atené el status de ML de las órdenes
-abiertas (repetidos/viejos Atené los ignora).
+Por ahora solo Flex de ML (servicio FlexSelect). Flete propio queda para cuando Atené habilite su
+solución para ME1: misma idea pero con la dirección de la venta, sin etiqueta de ML (se usa la de
+Atené) y con los estados en sentido inverso (Atené → nosotros).
+
+Reglas para Flex:
+  - venta de ML, método Flex, no cancelada; envío de ML Flex (self_service), no despachado;
+  - fecha de entrega prometida por ML (estimated_delivery_time) = HOY (AR). Si es otro día se
+    devuelve confirmar=True y solo se carga con permitir_otro_dia (Atené no maneja fechas: podría
+    retirarla y entregarla antes de lo prometido);
+  - zona cubierta por Atené (cubre_zona: por ahora todas);
+  - no cargada ya (tabla atene_envios). Si ya estaba cargada se devuelve su orden (la venta puede
+    pasar a proceso igual).
+La etiqueta de ML se adjunta si ML la entrega (ready_to_ship). OJO: bajarla por API la marca
+"impresa" en ML (date_first_printed) — por eso solo se hace al enviar, cuando se despacha.
+Estados: cada 30 min se informa a Atené el status de ML de las órdenes abiertas.
 Mientras ATENE_BASE_URL sea staging, nombre/teléfono/email van anonimizados.
 """
 import base64
@@ -22,8 +27,6 @@ import atene_api as A
 TZ_AR = timezone(timedelta(hours=-3))
 ML = 'https://api.mercadolibre.com'
 WAREHOUSE = 396
-MAX_INTENTOS = 5
-HORA_DESDE, HORA_HASTA = 7, 20
 ESTADOS_FINALES = {'delivered', 'cancelled', 'not_delivered'}
 
 
@@ -38,16 +41,6 @@ def ambiente():
 
 def hoy_ar():
     return datetime.now(TZ_AR).date()
-
-
-def auto_activo():
-    """configuracion['atene_flex_auto']: '0' apaga la carga automática. Sin la clave = prendida."""
-    _, query_one, _, _ = _app()
-    try:
-        r = query_one("SELECT valor FROM configuracion WHERE clave='atene_flex_auto'")
-        return not (r and r['valor'] == '0')
-    except Exception:
-        return False
 
 
 def cubre_zona(venta, shipment):
@@ -82,28 +75,32 @@ def _guardar(venta, ok, **campos):
                tuple(cols.values()))
 
 
-def cargar_venta(venta_id, origen='manual', usuario=None, simular=False):
-    """Carga una venta Flex en Atené. Devuelve {'ok': bool, 'msg': str, 'saltada': bool, 'order_id'}.
-    saltada=True: no correspondía cargarla (otro día, ya cargada, no es Flex...): no es un error.
+def cargar_venta(venta_id, origen='manual', usuario=None, simular=False, permitir_otro_dia=False):
+    """Carga una venta en Atené. Devuelve {'ok', 'msg', 'saltada', 'order_id', 'confirmar'}.
+    ok=True: quedó cargada (order_id). saltada=True: no se cargó porque no correspondía (no es
+    Flex, cancelada...); si ya estaba cargada, saltada=True pero con su order_id. confirmar=True:
+    la entrega no es hoy, repetir con permitir_otro_dia=True si el usuario confirma.
     simular=True: hace todas las validaciones (solo GET a ML) y no baja etiqueta ni crea nada."""
     _, query_one, _, cargar_ml_token = _app()
 
-    def salto(msg):
-        return {'ok': False, 'saltada': True, 'msg': msg, 'order_id': None}
+    def salto(msg, order_id=None, confirmar=False):
+        return {'ok': False, 'saltada': True, 'msg': msg, 'order_id': order_id, 'confirmar': confirmar}
 
     venta = query_one("SELECT id, numero_venta, nombre_cliente, telefono_cliente, email_cliente, "
                       "metodo_envio, estado_entrega, COALESCE(cancelada_en_ml,0) AS cancelada_en_ml "
                       "FROM ventas WHERE id=%s", (venta_id,))
     if not venta:
         return salto('venta inexistente')
+    if venta['metodo_envio'] == 'Flete Propio':
+        return salto('Flete propio todavía no se puede enviar a Atené (están armando la opción para ME1)')
     if not (venta['numero_venta'] or '').startswith('ML-') or venta['metodo_envio'] != 'Flex':
-        return salto('no es una venta Flex de ML')
+        return salto('solo se pueden enviar a Atené ventas Flex de ML')
     if venta['cancelada_en_ml']:
         return salto('cancelada en ML')
     previa = query_one("SELECT atene_order_id FROM atene_envios WHERE venta_id=%s AND ambiente=%s",
                        (venta_id, ambiente()))
     if previa and previa['atene_order_id']:
-        return salto(f"ya cargada en Atené (orden {previa['atene_order_id']})")
+        return salto(f"ya estaba cargada en Atené (orden {previa['atene_order_id']})", previa['atene_order_id'])
 
     tok = cargar_ml_token()
     if not tok:
@@ -121,8 +118,9 @@ def cargar_venta(venta_id, origen='manual', usuario=None, simular=False):
     if sh.get('status') in ('shipped', 'delivered', 'not_delivered', 'cancelled'):
         return salto(f"envío ML ya {sh.get('status')}")
     fe = fecha_entrega(sh)
-    if fe != hoy_ar():
-        return salto(f"entrega {fe:%d/%m}, no es hoy" if fe else 'ML no informa fecha de entrega')
+    if fe != hoy_ar() and not permitir_otro_dia:
+        return salto(f"la entrega prometida por ML es el {fe:%d/%m}, no hoy" if fe
+                     else 'ML no informa la fecha de entrega', confirmar=True)
     ok_zona, motivo = cubre_zona(venta, sh)
     if not ok_zona:
         return salto(f'zona no cubierta por Atené: {motivo}')
@@ -165,29 +163,12 @@ def cargar_venta(venta_id, origen='manual', usuario=None, simular=False):
 
 
 def candidatas():
+    """Flex de ML pendientes en Ventas activas sin orden en Atené (para el script de prueba)."""
     query_db, _, _, _ = _app()
     return [r['id'] for r in query_db(
         "SELECT v.id FROM ventas v LEFT JOIN atene_envios a ON a.venta_id=v.id AND a.ambiente=%s "
         "WHERE v.estado_entrega='pendiente' AND v.metodo_envio='Flex' AND v.numero_venta LIKE 'ML-%%' "
-        "AND COALESCE(v.cancelada_en_ml,0)=0 "
-        "AND (a.id IS NULL OR (a.atene_order_id IS NULL AND a.intentos < %s)) ORDER BY v.id",
-        (ambiente(), MAX_INTENTOS))]
-
-
-def cargar_pendientes(origen='auto'):
-    res = {'cargadas': [], 'errores': [], 'saltadas': 0}
-    for vid in candidatas():
-        try:
-            r = cargar_venta(vid, origen=origen)
-        except Exception as e:
-            r = {'ok': False, 'saltada': False, 'msg': str(e)}
-        if r['ok']:
-            res['cargadas'].append(f"{vid}→{r['order_id']}")
-        elif r['saltada']:
-            res['saltadas'] += 1
-        else:
-            res['errores'].append(f"{vid}: {r['msg']}"[:150])
-    return res
+        "AND COALESCE(v.cancelada_en_ml,0)=0 AND a.atene_order_id IS NULL ORDER BY v.id", (ambiente(),))]
 
 
 def sync_estados():
@@ -228,19 +209,8 @@ def sync_estados():
 
 
 # ---------------------------------------------------------------- jobs (APScheduler, 5 workers)
-def job_carga():
-    h = datetime.now(TZ_AR).hour
-    if not (HORA_DESDE <= h <= HORA_HASTA) or not auto_activo():
-        return
-    from zipnova_bp import _con_lock   # GET_LOCK + intervalo mínimo: corre un solo worker
-    res = _con_lock('atene_carga', 40 * 60, lambda: cargar_pendientes('auto'))
-    if res:
-        print(f"[ATENE] carga auto: {len(res['cargadas'])} cargadas {res['cargadas']}, "
-              f"{res['saltadas']} saltadas, errores {res['errores']}", flush=True)
-
-
 def job_estados():
-    from zipnova_bp import _con_lock
+    from zipnova_bp import _con_lock   # GET_LOCK + intervalo mínimo: corre un solo worker
     res = _con_lock('atene_estados', 20 * 60, sync_estados)
     if res and (res['informados'] or res['errores']):
         print(f'[ATENE] estados: {res}', flush=True)

@@ -35,7 +35,7 @@ if '--fake-atene' in a:   # prueba: Atené no se llama; responde como si hubiera
     A.crear_orden = lambda payload: (print('  [fake] payload bultos:',
                                            sum(p['quantity'] * p['parts'] for p in payload['products']),
                                            '| etiqueta ML:', 'external_label_base64' in payload['order']), _R())[1]
-print(f'hoy AR: {F.hoy_ar()} | ambiente: {F.ambiente()} | auto activo: {F.auto_activo()}')
+print(f'hoy AR: {F.hoy_ar()} | ambiente: {F.ambiente()}')
 if '--estados' in a:
     print(F.sync_estados()); sys.exit()
 ids = [int(x) for x in a if x.isdigit()] or F.candidatas()
