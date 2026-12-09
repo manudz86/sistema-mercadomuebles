@@ -38,7 +38,15 @@ def _pj(r):
     try:
         return json.dumps(r.json(), ensure_ascii=False, indent=1)
     except ValueError:
-        return r.text[:2000]
+        t = r.text
+        if '<html' in t[:200].lower():   # página de excepción de Rails (staging en modo debug)
+            import html
+            import re
+            partes = re.findall(r'<h1>(.*?)</h1>|<div class="exception-message">\s*<div[^>]*>(.*?)</div>',
+                                t, re.S)
+            msg = ' | '.join(html.unescape(re.sub(r'<[^>]+>', '', x or y)).strip() for x, y in partes)
+            return 'HTML de error: ' + (msg or t[:300])[:2000]
+        return t[:2000]
 
 
 def _venta(cur, venta_id):

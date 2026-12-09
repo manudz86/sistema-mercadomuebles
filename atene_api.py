@@ -176,7 +176,7 @@ def armar_orden_flex(venta, shipment, productos, warehouse_id, servicio='flex_se
              'packing_all_together': False,
              'destination_type': 'comercial' if a.get('delivery_preference') == 'business'
              else 'residencial',
-             'detail': ' | '.join(detalle)[:500]}
+             'detail': ' | '.join(detalle)[:150]}   # "Aclaraciones": máx 150 (422 si no; no está en la doc)
     if etiqueta_b64 and servicio == 'flex_select':
         orden['external_label_base64'] = etiqueta_b64
     return {
