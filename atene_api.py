@@ -279,6 +279,68 @@ def solo_paginas_atene(pdf_bytes):
         return pdf_bytes
 
 
+def _fila_zpl(hexfila, anterior):
+    """Compresión ASCII de ^GFA para una fila: ':' = igual a la anterior, ',' = resto en 0,
+    '!' = resto en 1, y repeticiones con G..Y (1-19) / g..z (20-400) delante del carácter."""
+    if hexfila == anterior:
+        return ':'
+    cola = ''
+    s = hexfila.rstrip('0')
+    if len(s) < len(hexfila):
+        cola = ','
+    else:
+        s2 = hexfila.rstrip('F')
+        if len(s2) < len(hexfila) - 1:
+            s, cola = s2, '!'
+    out, i = [], 0
+    while i < len(s):
+        j = i
+        while j < len(s) and s[j] == s[i]:
+            j += 1
+        n = j - i
+        pref = ''
+        while n >= 20:
+            k = min(n // 20, 20)
+            pref += chr(ord('g') + k - 1)
+            n -= k * 20
+        if n:
+            pref += chr(ord('G') + n - 1)
+        out.append((pref if j - i > 1 else '') + s[i])
+        i = j
+    return ''.join(out) + cola
+
+
+def pdf_a_zpl(pdf_bytes, dpi=203, ancho_dots=812):
+    """Convierte cada página del PDF en una etiqueta ZPL (imagen ^GFA, 1 bit) para la Zebra (203 dpi).
+    Rasteriza con Ghostscript sin antialias para que los códigos de barras salgan nítidos."""
+    import subprocess
+    import tempfile
+    from PIL import Image
+    etiquetas = []
+    with tempfile.TemporaryDirectory() as td:
+        subprocess.run(['gs', '-q', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-sDEVICE=pnggray', f'-r{dpi}',
+                        '-dTextAlphaBits=1', '-dGraphicsAlphaBits=1', f'-sOutputFile={td}/p%03d.png', '-'],
+                       input=pdf_bytes, check=True, timeout=60, capture_output=True)
+        import glob
+        for png in sorted(glob.glob(f'{td}/p*.png')):
+            im = Image.open(png).convert('L').point(lambda v: 0 if v < 128 else 255, '1')
+            w, h = im.size
+            bpr = (w + 7) // 8
+            # PIL '1': bit 1 = blanco; en ZPL bit 1 = negro → invertir
+            raw = bytearray(b ^ 0xFF for b in im.tobytes())
+            mask = (0xFF << (8 - w % 8)) & 0xFF if w % 8 else 0xFF   # relleno del último byte en blanco
+            filas, ant = [], None
+            for y in range(h):
+                raw[y * bpr + bpr - 1] &= mask
+                hx = bytes(raw[y * bpr:(y + 1) * bpr]).hex().upper()
+                filas.append(_fila_zpl(hx, ant))
+                ant = hx
+            x0 = max(0, (ancho_dots - w) // 2)
+            etiquetas.append(f'^XA^PW{ancho_dots}^LL{h}^LH0,0^FO{x0},0'
+                             f'^GFA,{bpr * h},{bpr * h},{bpr},{"".join(filas)}^FS^XZ\n')
+    return ''.join(etiquetas)
+
+
 def etiqueta_pdf(order_ids, formato='small_thermal'):
     return req('POST', '/clients/v1/normal_order_labels', escritura=True,
                json={'normal_order_label': {'order_ids': list(order_ids), 'one_per_page': True,

@@ -1906,9 +1906,17 @@ def etiqueta_atene(venta_id):
             else f'{r.status_code} {r.text[:200]}'
         flash(f'Atené no devolvió la etiqueta de la orden {orden["id"]}: {msg}', 'error')
         return redirect(url_for('ventas_activas'))
-    return Response(_atene.solo_paginas_atene(r.content), headers={
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': f'attachment; filename="atene_{sn}.pdf"'})
+    pdf = _atene.solo_paginas_atene(r.content)
+    if request.args.get('formato', 'zpl') == 'pdf':
+        return Response(pdf, headers={'Content-Type': 'application/pdf',
+                                      'Content-Disposition': f'attachment; filename="atene_{sn}.pdf"'})
+    try:   # Atené solo da PDF: se rasteriza a 203 dpi y va como imagen ZPL para la Zebra
+        zpl = _atene.pdf_a_zpl(pdf)
+    except Exception as e:
+        flash(f'No se pudo convertir la etiqueta de Atené a ZPL ({e}); bajala en PDF', 'error')
+        return redirect(url_for('ventas_activas'))
+    return Response(zpl.encode('ascii'), headers={'Content-Type': 'application/octet-stream',
+                                                  'Content-Disposition': f'attachment; filename="atene_{sn}.zpl"'})
 
 
 @app.route('/ventas/etiquetas-ml-masivo', methods=['POST'])

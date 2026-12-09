@@ -27,7 +27,10 @@ class _C:   # test_client no anda con esta versión de werkzeug: se llama la vis
 
 
 c = _C()
-r = c.get(f'/ventas/activas/{vid}/etiqueta-atene')
+rz = c.get(f'/ventas/activas/{vid}/etiqueta-atene')
+print('zpl →', rz.status_code, rz.headers.get('Content-Disposition'), len(rz.data), 'bytes,',
+      rz.data.count(b'^XA'), 'etiqueta(s)')
+r = c.get(f'/ventas/activas/{vid}/etiqueta-atene?formato=pdf')
 print('etiqueta →', r.status_code, r.headers.get('Content-Type'), r.headers.get('Content-Disposition'))
 if r.headers.get('Content-Type', '').startswith('application/pdf'):
     rd = PdfReader(io.BytesIO(r.data))
