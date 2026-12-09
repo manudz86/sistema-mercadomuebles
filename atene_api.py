@@ -310,9 +310,11 @@ def _fila_zpl(hexfila, anterior):
     return ''.join(out) + cola
 
 
-def pdf_a_zpl(pdf_bytes, dpi=203, ancho_dots=812):
+def pdf_a_zpl(pdf_bytes, dpi=203, ancho_dots=812, largo_dots=1520):
     """Convierte cada página del PDF en una etiqueta ZPL (imagen ^GFA, 1 bit) para la Zebra (203 dpi).
-    Rasteriza con Ghostscript sin antialias para que los códigos de barras salgan nítidos."""
+    Rasteriza con Ghostscript sin antialias para que los códigos de barras salgan nítidos.
+    Troquel 100x190 mm (1520 dots): la etiqueta de Atené (10x15) va arriba, como las de ML en el
+    corrector ZPL, y quedan ~4 cm libres abajo."""
     import subprocess
     import tempfile
     from PIL import Image
@@ -336,7 +338,7 @@ def pdf_a_zpl(pdf_bytes, dpi=203, ancho_dots=812):
                 filas.append(_fila_zpl(hx, ant))
                 ant = hx
             x0 = max(0, (ancho_dots - w) // 2)
-            etiquetas.append(f'^XA^PW{ancho_dots}^LL{h}^LH0,0^FO{x0},0'
+            etiquetas.append(f'^XA^PW{ancho_dots}^LL{max(h, largo_dots)}^LH0,0^FO{x0},0'
                              f'^GFA,{bpr * h},{bpr * h},{bpr},{"".join(filas)}^FS^XZ\n')
     return ''.join(etiquetas)
 
