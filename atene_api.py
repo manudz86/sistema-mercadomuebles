@@ -310,11 +310,11 @@ def _fila_zpl(hexfila, anterior):
     return ''.join(out) + cola
 
 
-def pdf_a_zpl(pdf_bytes, dpi=203, ancho_dots=812, largo_dots=1520):
+def pdf_a_zpl(pdf_bytes, dpi=203, ancho_dots=812, largo_dots=1520, margen_sup_dots=320):
     """Convierte cada página del PDF en una etiqueta ZPL (imagen ^GFA, 1 bit) para la Zebra (203 dpi).
     Rasteriza con Ghostscript sin antialias para que los códigos de barras salgan nítidos.
-    Troquel 100x190 mm (1520 dots): la etiqueta de Atené (10x15) va arriba, como las de ML en el
-    corrector ZPL, y quedan ~4 cm libres abajo."""
+    Troquel 100x190 mm (1520 dots) con los primeros 4 cm (320 dots) libres: la etiqueta de Atené
+    (10x15 = ~1198 dots) se imprime debajo de ese margen y entra justo."""
     import subprocess
     import tempfile
     from PIL import Image
@@ -340,7 +340,8 @@ def pdf_a_zpl(pdf_bytes, dpi=203, ancho_dots=812, largo_dots=1520):
                 filas.append(_fila_zpl(hx, ant))
                 ant = hx
             x0 = max(0, (ancho_dots - w) // 2)
-            etiquetas.append(f'^XA^PW{ancho_dots}^LL{max(h, largo_dots)}^LH0,0^FO{x0},0'
+            y0 = max(0, min(margen_sup_dots, largo_dots - h))   # si no entra, se come margen, no etiqueta
+            etiquetas.append(f'^XA^PW{ancho_dots}^LL{max(h + y0, largo_dots)}^LH0,0^FO{x0},{y0}'
                              f'^GFA,{bpr * h},{bpr * h},{bpr},{"".join(filas)}^FS^XZ\n')
     return ''.join(etiquetas)
 
