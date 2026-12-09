@@ -423,6 +423,21 @@
                             {% endif %}
                         {% endif %}
 
+                        {% set _at = (atene_flex or {}).get(venta.numero_venta|replace('ML-', '')) if venta.metodo_envio == 'Flex' else none %}
+                        {% if _at %}
+                            <br>
+                            {% if _at.stage == 'initiated' %}
+                            <a href="{{ url_for('etiqueta_atene', venta_id=venta.id) }}"
+                               class="btn btn-sm btn-outline-warning py-0 px-1 mt-1" style="font-size:0.72rem;"
+                               title="Etiquetas de Atené (una por bulto) — orden {{ _at.id }}">
+                                🚚 Atené
+                            </a>
+                            {% else %}
+                            <span class="badge bg-light text-secondary border mt-1" style="font-size:0.68rem;"
+                                  title="Orden Atené {{ _at.id }}: {{ _at.status }} (ya retirada, sin etiqueta)">🚚 {{ _at.status }}</span>
+                            {% endif %}
+                        {% endif %}
+
                         <!-- DIRECCIÓN CON BOTONES - SOLO PARA FLETE PROPIO, FLEX Y TURBO -->
                         {% if (venta.metodo_envio in ['Flete Propio', 'Flex', 'Turbo'] or (venta.metodo_envio == 'Delega' and venta.canal == 'tienda_web')) and venta.direccion_entrega %}
                             <br>

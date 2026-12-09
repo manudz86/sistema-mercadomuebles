@@ -223,6 +223,62 @@ def corregir_productos(sale_number, productos, packing_all_together=False):
                json={'order': {'packing_all_together': packing_all_together}, 'products': productos})
 
 
+_cache_flex = {'t': 0, 'd': {}}
+
+
+def ordenes_flex_cargadas(dias=20, ttl=60):
+    """{sale_number: {'id', 'status', 'stage'}} de las órdenes flex_select no canceladas de los últimos
+    `dias`. Cache en memoria `ttl` s. Ante cualquier error devuelve lo último que tenga (o {}): nunca
+    debe romper la pantalla que lo usa."""
+    if time.time() - _cache_flex['t'] < ttl:
+        return _cache_flex['d']
+    try:
+        desde = time.strftime('%Y-%m-%d', time.localtime(time.time() - dias * 86400))
+        d, page = {}, 1
+        while page <= 10:
+            r = req('GET', '/clients/v1/orders', params={
+                'by_delivery_service': 'flex_select', 'created_at_greater_than': desde,
+                'per_page': 100, 'page': page})
+            r.raise_for_status()
+            j = r.json()
+            for o in j.get('data') or []:
+                st = o.get('status') or {}
+                est = st.get('status') if isinstance(st, dict) else st
+                if est in ('canceled', 'cancelled'):
+                    continue
+                sn = o.get('sale_number')
+                if sn and (sn not in d or o['id'] > d[sn]['id']):   # repetido → el más nuevo
+                    d[sn] = {'id': o['id'], 'status': est, 'stage': o.get('delivery_stage')}
+            if (j.get('meta') or {}).get('is_last_page') or not j.get('data') \
+                    or not (j.get('meta') or {}).get('next_page'):
+                break
+            page += 1
+        _cache_flex.update(t=time.time(), d=d)
+    except Exception:
+        _cache_flex['t'] = time.time() - ttl + 15   # reintentar en 15 s, sin martillar
+    return _cache_flex['d']
+
+
+def solo_paginas_atene(pdf_bytes):
+    """Saca las etiquetas de ML que Atene intercala en FlexSelect (Atene 1/3, ML, Atene 2/3, ML…) y deja
+    solo las de Atene (las que dicen 'Bultos'). Si no reconoce ninguna, devuelve el PDF tal cual."""
+    import io
+    from pypdf import PdfReader, PdfWriter
+    try:
+        rd = PdfReader(io.BytesIO(pdf_bytes))
+        w = PdfWriter()
+        for pg in rd.pages:
+            if 'Bultos' in (pg.extract_text() or ''):
+                w.add_page(pg)
+        if not w.pages or len(w.pages) == len(rd.pages):
+            return pdf_bytes
+        out = io.BytesIO()
+        w.write(out)
+        return out.getvalue()
+    except Exception:
+        return pdf_bytes
+
+
 def etiqueta_pdf(order_ids, formato='small_thermal'):
     return req('POST', '/clients/v1/normal_order_labels', escritura=True,
                json={'normal_order_label': {'order_ids': list(order_ids), 'one_per_page': True,

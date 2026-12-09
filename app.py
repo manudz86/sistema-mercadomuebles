@@ -1679,6 +1679,7 @@ metodo_pago, importe_total, importe_abonado,
             n_cs_rechazadas = _row_cs['c'] if _row_cs else 0
 
         return render_template('ventas_activas.html',
+                             atene_flex=_atene_flex_ctx(ventas),
                              ventas=ventas,
                              n_canceladas=n_canceladas,
                              filtro_solo_canceladas=filtro_solo_canceladas,
@@ -1864,6 +1865,50 @@ def etiqueta_ml(venta_id):
             'Content-Type': 'application/octet-stream',
             'Content-Disposition': f'attachment; filename="etiqueta_{numero}.zpl"'
         })
+
+
+def _atene_flex_ctx(ventas):
+    """Ventas Flex ya cargadas en Atené (FlexSelect) → botón de etiqueta en Ventas activas / Proceso
+    de envío. Cache 60 s en atene_api; si Atené no responde devuelve {} y la pantalla sigue igual."""
+    if not any(v.get('metodo_envio') == 'Flex' for v in ventas):
+        return {}
+    try:
+        import atene_api as _atene
+        return _atene.ordenes_flex_cargadas()
+    except Exception:
+        return {}
+
+
+@app.route('/ventas/activas/<int:venta_id>/etiqueta-atene')
+@login_required
+def etiqueta_atene(venta_id):
+    """Etiquetas de Atené (térmica 10x15, una por bulto) de una venta Flex cargada en FlexSelect.
+    Se sacan las de ML que Atené intercala (esas se imprimen aparte, ZPL). Atené solo las entrega
+    antes del retiro; bajarlas pasa la orden a 'Lista para retirar'."""
+    from flask import Response
+    import atene_api as _atene
+    venta = query_one("SELECT numero_venta FROM ventas WHERE id = %s", (venta_id,))
+    if not venta:
+        flash('Venta no encontrada', 'error')
+        return redirect(url_for('ventas_activas'))
+    sn = _atene.sale_number_ml(venta['numero_venta'])
+    try:
+        orden = _atene.ordenes_flex_cargadas(ttl=0).get(sn)
+        if not orden:
+            flash(f'La venta {sn} no está cargada en Atené (o está cancelada)', 'error')
+            return redirect(url_for('ventas_activas'))
+        r = _atene.etiqueta_pdf([orden['id']])
+    except Exception as e:
+        flash(f'Error consultando Atené: {e}', 'error')
+        return redirect(url_for('ventas_activas'))
+    if r.status_code != 200 or not r.headers.get('content-type', '').startswith('application/pdf'):
+        msg = 'ya fue retirada (Atené solo entrega etiquetas antes del retiro)' if r.status_code == 404 \
+            else f'{r.status_code} {r.text[:200]}'
+        flash(f'Atené no devolvió la etiqueta de la orden {orden["id"]}: {msg}', 'error')
+        return redirect(url_for('ventas_activas'))
+    return Response(_atene.solo_paginas_atene(r.content), headers={
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': f'attachment; filename="atene_{sn}.pdf"'})
 
 
 @app.route('/ventas/etiquetas-ml-masivo', methods=['POST'])
@@ -3403,6 +3448,7 @@ metodo_pago, importe_total, importe_abonado,
         
         return render_template('proceso_envio.html',
                              ventas=ventas,
+                             atene_flex=_atene_flex_ctx(ventas),
                              filtro_solo_mensajes=filtro_solo_mensajes,
                              n_con_mensajes=_zn.contar_con_mensajes("estado_entrega='en_proceso'"),
                              filtro_buscar=filtro_buscar,

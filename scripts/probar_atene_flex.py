@@ -95,6 +95,17 @@ def main():
         else:
             print(r.status_code, _pj(r)[:1500])
         return
+    if cmd == 'cargadas':
+        for sn, o in A.ordenes_flex_cargadas(ttl=0).items():
+            print(sn, o)
+        return
+    if cmd == 'solo-atene':   # solo-atene <pdf_entrada> <pdf_salida>
+        ent = open(a[1], 'rb').read(); sal = A.solo_paginas_atene(ent)
+        open(a[2], 'wb').write(sal)
+        from pypdf import PdfReader
+        import io
+        print('páginas:', len(PdfReader(io.BytesIO(ent)).pages), '→', len(PdfReader(io.BytesIO(sal)).pages))
+        return
     if cmd == 'estados':
         srv = a[1] if len(a) > 1 else 'flex_select'
         for s in A.req('GET', '/clients/v1/statuses').json()['data']:
