@@ -320,7 +320,9 @@ def pdf_a_zpl(pdf_bytes, dpi=203, ancho_dots=812, largo_dots=1520):
     from PIL import Image
     etiquetas = []
     with tempfile.TemporaryDirectory() as td:
-        subprocess.run(['gs', '-q', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-sDEVICE=pnggray', f'-r{dpi}',
+        import shutil
+        gs = shutil.which('gs') or '/usr/bin/gs'   # el servicio corre con PATH=venv/bin solamente
+        subprocess.run([gs, '-q', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-sDEVICE=pnggray', f'-r{dpi}',
                         '-dTextAlphaBits=1', '-dGraphicsAlphaBits=1', f'-sOutputFile={td}/p%03d.png', '-'],
                        input=pdf_bytes, check=True, timeout=60, capture_output=True)
         import glob

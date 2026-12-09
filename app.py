@@ -1887,25 +1887,27 @@ def etiqueta_atene(venta_id):
     antes del retiro; bajarlas pasa la orden a 'Lista para retirar'."""
     from flask import Response
     import atene_api as _atene
+    volver = request.referrer or url_for('ventas_activas')   # error → a la pantalla del click
     venta = query_one("SELECT numero_venta FROM ventas WHERE id = %s", (venta_id,))
     if not venta:
         flash('Venta no encontrada', 'error')
-        return redirect(url_for('ventas_activas'))
+        return redirect(volver)
     sn = _atene.sale_number_ml(venta['numero_venta'])
     try:
         orden = _atene.ordenes_flex_cargadas(ttl=0).get(sn)
         if not orden:
             flash(f'La venta {sn} no está cargada en Atené (o está cancelada)', 'error')
-            return redirect(url_for('ventas_activas'))
+            return redirect(volver)
         r = _atene.etiqueta_pdf([orden['id']])
     except Exception as e:
+        print(f'[atene] etiqueta venta {venta_id}: {e!r}')
         flash(f'Error consultando Atené: {e}', 'error')
-        return redirect(url_for('ventas_activas'))
+        return redirect(volver)
     if r.status_code != 200 or not r.headers.get('content-type', '').startswith('application/pdf'):
         msg = 'ya fue retirada (Atené solo entrega etiquetas antes del retiro)' if r.status_code == 404 \
             else f'{r.status_code} {r.text[:200]}'
         flash(f'Atené no devolvió la etiqueta de la orden {orden["id"]}: {msg}', 'error')
-        return redirect(url_for('ventas_activas'))
+        return redirect(volver)
     pdf = _atene.solo_paginas_atene(r.content)
     if request.args.get('formato', 'zpl') == 'pdf':
         return Response(pdf, headers={'Content-Type': 'application/pdf',
@@ -1913,8 +1915,9 @@ def etiqueta_atene(venta_id):
     try:   # Atené solo da PDF: se rasteriza a 203 dpi y va como imagen ZPL para la Zebra
         zpl = _atene.pdf_a_zpl(pdf)
     except Exception as e:
+        print(f'[atene] ZPL venta {venta_id}: {e!r}')
         flash(f'No se pudo convertir la etiqueta de Atené a ZPL ({e}); bajala en PDF', 'error')
-        return redirect(url_for('ventas_activas'))
+        return redirect(volver)
     return Response(zpl.encode('ascii'), headers={'Content-Type': 'application/octet-stream',
                                                   'Content-Disposition': f'attachment; filename="atene_{sn}.zpl"'})
 
