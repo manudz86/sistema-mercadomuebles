@@ -652,6 +652,12 @@
                                 <span class="badge bg-light text-secondary border" style="font-size:0.68rem;"
                                       title="Orden Atené {{ _at.id }}: {{ _at.status }} (ya retirada, sin etiqueta)">🚚 {{ _at.status }}</span>
                                 {% endif %}
+                            {% elif atene_cargar and venta.metodo_envio == 'Flex' %}
+                                <form method="POST" action="{{ url_for('cargar_atene', venta_id=venta.id) }}" class="d-inline m-0"
+                                      onsubmit="this.querySelector('button').disabled=true;">
+                                    <button type="submit" class="btn btn-sm btn-outline-warning py-0 px-1" style="font-size:0.72rem;"
+                                            title="Cargar en Atené (solo si la entrega es hoy)">➕ Atené</button>
+                                </form>
                             {% endif %}
                         </div>
                         {% endif %}

@@ -1680,6 +1680,7 @@ metodo_pago, importe_total, importe_abonado,
 
         return render_template('ventas_activas.html',
                              atene_flex=_atene_flex_ctx(ventas),
+                             atene_cargar=True,   # el template muestra 'Cargar en Atené' solo con esto
                              ventas=ventas,
                              n_canceladas=n_canceladas,
                              filtro_solo_canceladas=filtro_solo_canceladas,
@@ -1877,6 +1878,24 @@ def _atene_flex_ctx(ventas):
         return _atene.ordenes_flex_cargadas()
     except Exception:
         return {}
+
+
+@app.route('/ventas/activas/<int:venta_id>/cargar-atene', methods=['POST'])
+@login_required
+def cargar_atene(venta_id):
+    """Botón manual: carga la venta Flex en Atené (mismas reglas que la carga automática:
+    entrega hoy, no cargada, Flex de ML)."""
+    import atene_flex as _atf
+    volver = request.referrer or url_for('ventas_activas')
+    try:
+        r = _atf.cargar_venta(venta_id, origen='manual',
+                              usuario=getattr(current_user, 'username', None) or getattr(current_user, 'id', None))
+    except Exception as e:
+        print(f'[atene] carga manual venta {venta_id}: {e!r}')
+        flash(f'Error cargando en Atené: {e}', 'error')
+        return redirect(volver)
+    flash(f"Atené: {r['msg']}", 'success' if r['ok'] else ('warning' if r['saltada'] else 'error'))
+    return redirect(volver)
 
 
 @app.route('/ventas/activas/<int:venta_id>/etiqueta-atene')
@@ -20297,6 +20316,24 @@ def iniciar_scheduler():
         except Exception as e:
             print(f"[ADS] Error registrando la sincronización: {e}")
 
+        # Atené FlexSelect: carga de las Flex con entrega HOY a las 7:00 y cada hora hasta las 20:00
+        # (flag configuracion.atene_flex_auto) + estados de ML → Atené cada 30 min. Un solo worker
+        # por pasada (candado de zipnova_bp._con_lock).
+        try:
+            import atene_flex as _atf
+            from zoneinfo import ZoneInfo as _ZI_at
+            from datetime import datetime as _dt_at, timedelta as _td_at
+            scheduler.add_job(_atf.job_carga, 'cron', hour='7-20', minute=0,
+                              timezone=_ZI_at('America/Argentina/Buenos_Aires'),
+                              id='atene_carga', replace_existing=True, max_instances=1,
+                              misfire_grace_time=900)
+            scheduler.add_job(_atf.job_estados, 'interval', minutes=30, id='atene_estados',
+                              replace_existing=True, max_instances=1,
+                              next_run_time=_dt_at.now() + _td_at(minutes=4))
+            print("[ATENE] Jobs agendados: carga Flex 7-20 hs cada hora, estados c/30 min")
+        except Exception as e:
+            print(f"[ATENE] Error registrando jobs: {e}")
+
         return scheduler
     except Exception as e:
         print(f"[AUTO-ML] Error iniciando scheduler: {e}")
@@ -22450,8 +22487,11 @@ def _config_tienda_ctx():
     # Payway 1 pago (débito o crédito, sin recargo). Default OFF.
     pw1_row = query_one("SELECT valor FROM configuracion WHERE clave='payway_1_enabled'")
     payway_1_enabled = bool(pw1_row and pw1_row['valor'] == '1')
+    # Atené: carga automática de Flex. Sin la clave = prendida (ver atene_flex.auto_activo).
+    at_row = query_one("SELECT valor FROM configuracion WHERE clave='atene_flex_auto'")
+    atene_flex_auto = not (at_row and at_row['valor'] == '0')
 
-    fa_row  = query_one("SELECT valor FROM configuracion WHERE clave='flete_almohadas_caba'")
+    fa_row  =query_one("SELECT valor FROM configuracion WHERE clave='flete_almohadas_caba'")
     fa6_row = query_one("SELECT valor FROM configuracion WHERE clave='flete_almohadas_caba_6plus'")
     flete_almohadas      = float(fa_row['valor'])  if fa_row  and fa_row['valor']  else 6000
     flete_almohadas_6plus = float(fa6_row['valor']) if fa6_row and fa6_row['valor'] else 12000
@@ -22474,6 +22514,7 @@ def _config_tienda_ctx():
         mp_12_enabled  = mp_12_enabled,
         mp_3_enabled   = mp_3_enabled,
         payway_1_enabled = payway_1_enabled,
+        atene_flex_auto  = atene_flex_auto,
         flete_almohadas       = flete_almohadas,
         flete_almohadas_6plus = flete_almohadas_6plus,
     )
@@ -22757,7 +22798,7 @@ def productos_evento_preview():
 def productos_medio_toggle():
     """Prende/apaga un medio de pago desde el catálogo. Allowlist de claves."""
     PERMITIDAS = {'payway_enabled', 'payway_6_enabled', 'getnet_enabled',
-                  'mp_12_enabled', 'mp_3_enabled', 'payway_1_enabled'}
+                  'mp_12_enabled', 'mp_3_enabled', 'payway_1_enabled', 'atene_flex_auto'}
     clave = request.form.get('clave', '').strip()
     valor = '1' if request.form.get('valor', '').strip() in ('1', 'true', 'on') else '0'
     if clave not in PERMITIDAS:
