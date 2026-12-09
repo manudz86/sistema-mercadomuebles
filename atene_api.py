@@ -20,7 +20,10 @@ ENV_PATH = '/home/cannon/app/config/.env'
 PATAS_PESO_G = 1000               # = ZIPNOVA_PATAS_PESO del cotizador
 SKUS_ALMOHADA = {'CLASICA', 'SUBLIME', 'CERVICAL', 'RENOVATION', 'PLATINO', 'DORAL', 'DUAL',
                  'EXCLUSIVE', 'TRIANGULO', 'TRIANGULOX2', 'CONTOUR'}   # = cotizador
-_tok = {'v': None, 'exp': 0}
+_tok = {'v': None, 'exp': 0, 'refresh': None}
+# Estados de ML (shipment.status) → Atene acepta los de ML tal cual (doc 5.3); se mandan así.
+ESTADOS_ML_OK = {'to_be_agreed', 'pending', 'handling', 'ready_to_ship', 'shipped', 'first_visited',
+                 'rescheduled_by_meli', 'delivered', 'not_delivered', 'cancelled'}
 
 
 def _env():
@@ -38,12 +41,19 @@ def es_staging():
 def _token(forzar=False):
     if not forzar and _tok['v'] and time.time() < _tok['exp']:
         return _tok['v']
-    e = _env()
-    r = requests.post(f'{base_url()}/clients/oauth/token', timeout=30,
-                      json={'email': e.get('ATENE_EMAIL'), 'password': e.get('ATENE_PASSWORD'),
-                            'grant_type': 'password'})
+    r = None
+    if _tok['refresh']:   # renovar sin contraseña; cada refresh_token sirve UNA vez (doc sección 2)
+        r = requests.post(f'{base_url()}/clients/oauth/token', timeout=30,
+                          json={'grant_type': 'refresh_token', 'refresh_token': _tok['refresh']})
+        _tok['refresh'] = None
+    if r is None or r.status_code != 200:   # sin refresh o falló (400) → login con usuario/clave
+        e = _env()
+        r = requests.post(f'{base_url()}/clients/oauth/token', timeout=30,
+                          json={'email': e.get('ATENE_EMAIL'), 'password': e.get('ATENE_PASSWORD'),
+                                'grant_type': 'password'})
     r.raise_for_status()
     d = r.json()
+    _tok['refresh'] = d.get('refresh_token')
     _tok['v'] = d['access_token']
     _tok['exp'] = time.time() + int(d.get('expires_in') or 86400) - 3600
     return _tok['v']
@@ -150,17 +160,27 @@ def destino_desde_ml(shipment, venta, anonimizar=False):
     return d
 
 
-def armar_orden_flex(venta, shipment, productos, warehouse_id, servicio='priority', anonimizar=False):
+def sale_number_ml(numero_venta):
+    """sale_number para Atene = número de venta de ML, sin nuestro prefijo 'ML-' (doc 5.1)."""
+    return numero_venta[3:] if numero_venta.startswith('ML-') else numero_venta
+
+
+def armar_orden_flex(venta, shipment, productos, warehouse_id, servicio='flex_select', anonimizar=False,
+                     etiqueta_b64=None):
+    """Orden FlexSelect (doc sección 5). etiqueta_b64 = PDF de la etiqueta de ML en base64 (opcional)."""
     a = shipment.get('receiver_address') or {}
     detalle = [f"ML Flex envío {shipment.get('id')}"]
     if a.get('comment'):
         detalle.append(f"Ref.: {a['comment']}")
+    orden = {'warehouse_id': int(warehouse_id), 'sale_number': sale_number_ml(venta['numero_venta']),
+             'packing_all_together': False,
+             'destination_type': 'comercial' if a.get('delivery_preference') == 'business'
+             else 'residencial',
+             'detail': ' | '.join(detalle)[:500]}
+    if etiqueta_b64 and servicio == 'flex_select':
+        orden['external_label_base64'] = etiqueta_b64
     return {
-        'order': {'warehouse_id': int(warehouse_id), 'sale_number': venta['numero_venta'],
-                  'packing_all_together': False,
-                  'destination_type': 'comercial' if a.get('delivery_preference') == 'business'
-                  else 'residencial',
-                  'detail': ' | '.join(detalle)[:500]},
+        'order': orden,
         'shipment': {'shipping_method': 'normal', 'delivery_service': servicio, 'is_pre_agreed': False},
         'destination': destino_desde_ml(shipment, venta, anonimizar),
         'products': productos,
@@ -185,6 +205,22 @@ def cambiar_estado(order_id, estado, subestado=None):
     if subestado:
         body['order']['substatus'] = subestado
     return req('PUT', f'/clients/v1/order_statuses/{order_id}', escritura=True, json=body)
+
+
+def estado_por_venta(sale_number, estado, subestado=None):
+    """Informa un estado (de ML tal cual, o de Atene) por número de venta. Repetidos/viejos → 200 sin
+    cambios, así que se puede reenviar sin miedo (doc 5.3)."""
+    body = {'order': {'status': estado}}
+    if subestado:
+        body['order']['substatus'] = subestado
+    return req('PUT', f'/clients/v1/order_statuses/by_sale_number/{sale_number}', escritura=True, json=body)
+
+
+def corregir_productos(sale_number, productos, packing_all_together=False):
+    """Reemplaza la lista completa de productos/bultos (doc 4.8 bis). Atene recalcula precio y bultos;
+    422 si no puede cotizar, 403 si la orden ya fue retirada."""
+    return req('PUT', f'/clients/v1/order_products/by_sale_number/{sale_number}', escritura=True,
+               json={'order': {'packing_all_together': packing_all_together}, 'products': productos})
 
 
 def etiqueta_pdf(order_ids, formato='small_thermal'):
