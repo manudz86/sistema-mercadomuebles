@@ -21220,6 +21220,7 @@ def _build_precio_compra_map():
                 ('CPR{}23',  'SPR{}23',  'BASE_GRIS{}'),  # Princess 23 → Gris
                 ('CEX{}',    'SEX{}',    'BASE_CHOC{}'),  # Exclusive → Chocolate
                 ('CEXP{}',   'SEXP{}',   'BASE_CHOC{}'),  # Exclusive Pillow → Chocolate
+                ('CEXEP{}',  'SEXEP{}',  'BASE_CHOC{}'),  # Exclusive Europillow → Chocolate
                 ('CRE{}',    'SRE{}',    'BASE_GRIS{}'),  # Renovation → Gris
                 ('CREP{}',   'SREP{}',   'BASE_GRIS{}'),  # Renovation EP → Gris
                 ('CSO{}',    'SSO{}',    'BASE_SAB{}'),   # Soñar → Sábana
@@ -21255,6 +21256,7 @@ LISTA_ESPUMA_COLS = [
     ('Esp. Lujo',     'CLU{}',    None),
     ('Exclusive 25',  'CEX{}',    'SEX{}'),
     ('Excl. Pillow',  'CEXP{}',   'SEXP{}'),
+    ('Excl. Europillow', 'CEXEP{}', 'SEXEP{}'),
     ('Renovation',    'CRE{}',    'SRE{}'),
     ('Renov. EP',     'CREP{}',   'SREP{}'),
     ('Compac',        'CCO{}',    None),
