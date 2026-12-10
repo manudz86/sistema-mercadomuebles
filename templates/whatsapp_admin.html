@@ -74,7 +74,8 @@
 
 <script>
 let phoneActivo = null;
-const hoy = new Date().toISOString().split('T')[0];
+// día de hoy en Argentina (toISOString da el día UTC: después de las 21 hs saltaba a mañana)
+const hoy = new Date().toLocaleDateString('en-CA', {timeZone: 'America/Argentina/Buenos_Aires'});
 document.getElementById('fecha-select').value = hoy;
 document.getElementById('fecha-select').addEventListener('change', () => cargarChats());
 
@@ -190,16 +191,16 @@ function escHtml(str) {
     return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
+// El servidor ya manda la hora argentina como 'YYYY-MM-DD HH:MM:SS': se toma HH:MM del texto
+// (sin new Date: Safari/iPhone no parsea ese formato y el navegador podría correrla de huso)
 function formatFecha(str) {
     if (!str) return '';
-    try { return new Date(str).toLocaleString('es-AR', {hour:'2-digit',minute:'2-digit'}); }
-    catch { return str; }
+    const m = String(str).match(/(\d{2}):(\d{2})/);
+    return m ? `${m[1]}:${m[2]}` : str;
 }
 
 function formatHora(str) {
-    if (!str) return '';
-    try { return new Date(str).toLocaleTimeString('es-AR', {hour:'2-digit',minute:'2-digit'}); }
-    catch { return str; }
+    return formatFecha(str);
 }
 </script>
 {% endblock %}

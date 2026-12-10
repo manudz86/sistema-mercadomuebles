@@ -175,7 +175,7 @@
         {% for s in suscriptores %}
         <tr id="susc-{{ s.id }}">
           <td class="font-monospace">{{ s.email }}</td>
-          <td style="font-size:0.85rem;">{{ s.fecha.strftime('%d/%m/%Y %H:%M') if s.fecha else '-' }}</td>
+          <td style="font-size:0.85rem;">{{ s.fecha|hora_ar('%d/%m/%Y %H:%M') if s.fecha else '-' }}</td>
           <td>
             {% if s.codigo %}
               <span class="badge bg-dark font-monospace">{{ s.codigo }}</span>

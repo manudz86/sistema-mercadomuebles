@@ -1,304 +1,251 @@
-<!DOCTYPE html>
-<html lang="es">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Historial de Stock - Cannon</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet">
-    <style>
-        body {
-            background: #f0f2f5;
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-        }
-        
-        .main-header {
-            background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
-            color: white;
-            padding: 25px;
-            margin-bottom: 30px;
-            border-radius: 10px;
-            box-shadow: 0 4px 10px rgba(0,0,0,0.2);
-        }
-        
-        .stats-cards {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 20px;
-            margin-bottom: 30px;
-        }
-        
-        .stat-card {
-            background: white;
-            padding: 20px;
-            border-radius: 10px;
-            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-            border-left: 4px solid;
-        }
-        
-        .stat-card.carga { border-color: #10b981; }
-        .stat-card.baja { border-color: #ef4444; }
-        .stat-card.venta { border-color: #3b82f6; }
-        .stat-card.ajuste { border-color: #f59e0b; }
-        
-        .stat-label {
-            font-size: 0.9em;
-            color: #6b7280;
-            margin-bottom: 5px;
-        }
-        
-        .stat-value {
-            font-size: 2em;
-            font-weight: 700;
-        }
-        
-        .filtros-section {
-            background: white;
-            padding: 20px;
-            border-radius: 10px;
-            margin-bottom: 20px;
-            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-        }
-        
-        .movimientos-table {
-            background: white;
-            padding: 20px;
-            border-radius: 10px;
-            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-        }
-        
-        .table thead th {
-            background: #f8f9fa;
-            font-weight: 600;
-            border-bottom: 2px solid #dee2e6;
-            position: sticky;
-            top: 0;
-            z-index: 10;
-        }
-        
-        .badge-tipo {
-            padding: 6px 12px;
-            border-radius: 6px;
-            font-size: 0.85em;
-            font-weight: 600;
-        }
-        
-        .badge-carga {
-            background: #d1fae5;
-            color: #065f46;
-        }
-        
-        .badge-baja {
-            background: #fee2e2;
-            color: #991b1b;
-        }
-        
-        .badge-venta {
-            background: #dbeafe;
-            color: #1e40af;
-        }
-        
-        .badge-ajuste {
-            background: #fef3c7;
-            color: #92400e;
-        }
-        
-        .cantidad-positiva {
-            color: #10b981;
-            font-weight: 700;
-        }
-        
-        .cantidad-negativa {
-            color: #ef4444;
-            font-weight: 700;
-        }
-        
-        .stock-cambio {
-            font-size: 0.9em;
-            color: #6b7280;
-        }
-        
-        .sin-resultados {
-            text-align: center;
-            padding: 60px 20px;
-            color: #9ca3af;
-        }
-    </style>
-</head>
-<body>
-    <div class="container-fluid">
-        <!-- Header -->
-        <div class="main-header">
-            <div class="d-flex justify-content-between align-items-center">
-                <div>
-                    <h2 class="mb-0">📜 Historial de Movimientos de Stock</h2>
-                    <p class="mb-0 mt-2 opacity-75">Registro completo de cargas, bajas y ventas</p>
-                </div>
-                <div class="d-flex gap-2">
-                    <a href="{{ url_for('index') }}" class="btn btn-light">🏠 Dashboard</a>
-                    <a href="{{ url_for('cargar_stock') }}" class="btn btn-success">📦 Cargar Stock</a>
-                    <a href="{{ url_for('bajar_stock') }}" class="btn btn-danger">📉 Bajar Stock</a>
-                    <a href="{{ url_for('transferir_stock') }}" class="btn btn-primary">🔄 Transferir Stock</a>
-                    <a href="{{ url_for('dashboard_visual') }}" class="btn btn-info">📊 Dashboard Visual</a>
-                </div>
-            </div>
-        </div>
+{% extends "base.html" %}
 
-        <!-- Mensajes Flash -->
-        {% with messages = get_flashed_messages(with_categories=true) %}
-            {% if messages %}
-                {% for category, message in messages %}
-                <div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">
-                    {{ message }}
-                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-                </div>
-                {% endfor %}
-            {% endif %}
-        {% endwith %}
+{% block title %}Historial de Stock - Mercadomuebles{% endblock %}
 
-        <!-- Estadísticas -->
-        {% if estadisticas %}
-        <div class="stats-cards">
-            {% for stat in estadisticas %}
-            <div class="stat-card {{ stat.tipo_movimiento }}">
-                <div class="stat-label">
+{% block content %}
+<style>
+    .hs-badge { padding: 3px 9px; border-radius: 6px; font-size: .78rem; font-weight: 600; white-space: nowrap; }
+    .hs-carga  { background: #d1fae5; color: #065f46; }
+    .hs-baja   { background: #fee2e2; color: #991b1b; }
+    .hs-venta  { background: #dbeafe; color: #1e40af; }
+    .hs-ajuste { background: #fef3c7; color: #92400e; }
+    .hs-mas  { color: #10b981; font-weight: 700; }
+    .hs-menos { color: #ef4444; font-weight: 700; }
+    .hs-stat { border-left: 4px solid #ccc; }
+    .hs-stat.carga { border-left-color: #10b981; }
+    .hs-stat.baja { border-left-color: #ef4444; }
+    .hs-stat.venta { border-left-color: #3b82f6; }
+    .hs-stat.ajuste { border-left-color: #f59e0b; }
+    .filtros-mobile-panel { background:#fff; border-radius:12px; box-shadow:0 2px 8px rgba(0,0,0,.08); overflow:hidden; }
+    .filtros-mobile-toggle { width:100%; background:#1a1a2e; color:#fff; border:none; padding:10px 16px; font-size:.95rem; font-weight:600; display:flex; justify-content:space-between; align-items:center; cursor:pointer; }
+    .filtros-mobile-toggle .arrow { transition:transform .25s; }
+    .filtros-mobile-toggle.open .arrow { transform:rotate(180deg); }
+    .filtros-mobile-body { display:none; padding:12px 14px 16px; }
+    .filtros-mobile-body.open { display:block; }
+    .fm-section-label { font-size:.75rem; font-weight:700; text-transform:uppercase; color:#666; letter-spacing:.05em; margin-bottom:6px; margin-top:10px; }
+    .fm-section-label:first-child { margin-top:0; }
+    .fm-chips { display:flex; flex-wrap:wrap; gap:6px; }
+    .fm-chip { display:inline-flex; align-items:center; padding:5px 12px; border-radius:20px; font-size:.82rem; font-weight:500; background:#f0f0f0; color:#333; border:1.5px solid #ddd; cursor:pointer; white-space:nowrap; }
+    .fm-chip.active { background:#1a1a2e; color:#fff; border-color:#1a1a2e; }
+    .fm-buscar { width:100%; border:1.5px solid #ddd; border-radius:8px; padding:8px 12px; font-size:.9rem; }
+    .fm-actions { display:flex; gap:8px; margin-top:14px; }
+    .fm-btn { flex:1; padding:9px; border-radius:8px; border:none; font-size:.88rem; font-weight:600; cursor:pointer; text-align:center; text-decoration:none; }
+    .fm-btn-primary { background:#1a1a2e; color:#fff; }
+    .fm-btn-clear { background:#f0f0f0; color:#555; }
+</style>
+
+{% macro badge_tipo(t) -%}
+<span class="hs-badge hs-{{ t }}">
+    {%- if t == 'carga' %}📦 Carga{% elif t == 'baja' %}📉 Baja{% elif t == 'venta' %}🛒 Venta{% else %}⚙️ Ajuste{% endif -%}
+</span>
+{%- endmacro %}
+
+{% macro cant(mov) -%}
+{# el signo sale del cambio de stock: así las devoluciones (ajuste) se ven como + #}
+{%- if (mov.stock_nuevo or 0) > (mov.stock_anterior or 0) -%}
+<span class="hs-mas">+{{ mov.cantidad }}</span>
+{%- else -%}
+<span class="hs-menos">-{{ mov.cantidad }}</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% set hay_filtro = filtro_tipo or filtro_sku or filtro_fecha != 'todo' %}
+
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+    <div>
+        <h2 class="mb-0"><i class="bi bi-clock-history"></i> Historial de Stock</h2>
+        <p class="text-muted mb-0">Cargas, bajas, ventas y devoluciones · hora Argentina</p>
+    </div>
+    <div class="d-flex gap-2 flex-wrap">
+        <a href="{{ url_for('cargar_stock') }}" class="btn btn-success btn-sm"><i class="bi bi-arrow-up-circle"></i> Cargar</a>
+        <a href="{{ url_for('bajar_stock') }}" class="btn btn-danger btn-sm"><i class="bi bi-arrow-down-circle"></i> Bajar</a>
+        <a href="{{ url_for('transferir_stock') }}" class="btn btn-primary btn-sm"><i class="bi bi-arrow-left-right"></i> Transferir</a>
+        <a href="{{ url_for('dashboard_visual') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-grid-3x3"></i> Dashboard Visual</a>
+    </div>
+</div>
+
+<!-- ESTADÍSTICAS -->
+{% if estadisticas %}
+<div class="row g-2 mb-3">
+    {% for stat in estadisticas %}
+    <div class="col-6 col-md-3">
+        <div class="card shadow-sm hs-stat {{ stat.tipo_movimiento }}">
+            <div class="card-body py-2 px-3">
+                <div class="text-muted" style="font-size:.8rem;">
                     {% if stat.tipo_movimiento == 'carga' %}📦 Cargas
                     {% elif stat.tipo_movimiento == 'baja' %}📉 Bajas
                     {% elif stat.tipo_movimiento == 'venta' %}🛒 Ventas
                     {% else %}⚙️ Ajustes{% endif %}
                 </div>
-                <div class="stat-value">{{ stat.total_movimientos }}</div>
-                <div class="stat-label">{{ stat.total_unidades }} unidades</div>
-            </div>
-            {% endfor %}
-        </div>
-        {% endif %}
-
-        <!-- Filtros -->
-        <div class="filtros-section">
-            <form method="GET" action="{{ url_for('historial_stock') }}">
-                <div class="row g-3 align-items-end">
-                    <div class="col-md-3">
-                        <label class="form-label fw-bold">Tipo de Movimiento</label>
-                        <select name="tipo" class="form-select">
-                            <option value="" {% if not filtro_tipo %}selected{% endif %}>Todos</option>
-                            <option value="carga" {% if filtro_tipo == 'carga' %}selected{% endif %}>📦 Cargas</option>
-                            <option value="baja" {% if filtro_tipo == 'baja' %}selected{% endif %}>📉 Bajas</option>
-                            <option value="venta" {% if filtro_tipo == 'venta' %}selected{% endif %}>🛒 Ventas</option>
-                            <option value="ajuste" {% if filtro_tipo == 'ajuste' %}selected{% endif %}>⚙️ Ajustes</option>
-                        </select>
-                    </div>
-                    <div class="col-md-3">
-                        <label class="form-label fw-bold">Período</label>
-                        <select name="fecha" class="form-select">
-                            <option value="todo" {% if filtro_fecha == 'todo' %}selected{% endif %}>Todo el historial</option>
-                            <option value="hoy" {% if filtro_fecha == 'hoy' %}selected{% endif %}>Hoy</option>
-                            <option value="semana" {% if filtro_fecha == 'semana' %}selected{% endif %}>Última semana</option>
-                            <option value="mes" {% if filtro_fecha == 'mes' %}selected{% endif %}>Último mes</option>
-                        </select>
-                    </div>
-                    <div class="col-md-4">
-                        <label class="form-label fw-bold">🔍 Buscar Producto</label>
-                        <input type="text" 
-                               name="sku" 
-                               class="form-control" 
-                               placeholder="SKU o nombre..."
-                               value="{{ filtro_sku }}">
-                    </div>
-                    <div class="col-md-2">
-                        <button type="submit" class="btn btn-primary w-100">
-                            🔍 Filtrar
-                        </button>
-                    </div>
-                </div>
-            </form>
-            
-            {% if filtro_tipo or filtro_sku or filtro_fecha != 'todo' %}
-            <div class="mt-3">
-                <a href="{{ url_for('historial_stock') }}" class="btn btn-sm btn-outline-secondary">
-                    ✖ Limpiar filtros
-                </a>
-            </div>
-            {% endif %}
-        </div>
-
-        <!-- Tabla de Movimientos -->
-        <div class="movimientos-table">
-            <div class="d-flex justify-content-between align-items-center mb-3">
-                <h5 class="mb-0">
-                    📋 Movimientos Registrados 
-                    <span class="badge bg-secondary">{{ movimientos|length }}</span>
-                </h5>
-            </div>
-            
-            <div class="table-responsive" style="max-height: 600px; overflow-y: auto;">
-                <table class="table table-hover">
-                    <thead>
-                        <tr>
-                            <th style="width: 10%;">Fecha y Hora</th>
-                            <th style="width: 10%;">Tipo</th>
-                            <th style="width: 12%;">SKU</th>
-                            <th style="width: 23%;">Producto</th>
-                            <th style="width: 8%;" class="text-center">Cantidad</th>
-                            <th style="width: 12%;" class="text-center">Stock</th>
-                            <th style="width: 25%;">Motivo</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% if movimientos %}
-                            {% for mov in movimientos %}
-                            <tr>
-                                <td>
-                                    <small>
-                                        {{ mov.fecha_movimiento.strftime('%d/%m/%Y') }}<br>
-                                        <strong>{{ mov.fecha_movimiento.strftime('%H:%M:%S') }}</strong>
-                                    </small>
-                                </td>
-                                <td>
-                                    <span class="badge-tipo badge-{{ mov.tipo_movimiento }}">
-                                        {% if mov.tipo_movimiento == 'carga' %}📦 Carga
-                                        {% elif mov.tipo_movimiento == 'baja' %}📉 Baja
-                                        {% elif mov.tipo_movimiento == 'venta' %}🛒 Venta
-                                        {% else %}⚙️ Ajuste{% endif %}
-                                    </span>
-                                </td>
-                                <td><strong>{{ mov.sku }}</strong></td>
-                                <td>{{ mov.nombre_producto or '-' }}</td>
-                                <td class="text-center">
-                                    {% if mov.tipo_movimiento == 'carga' %}
-                                        <span class="cantidad-positiva">+{{ mov.cantidad }}</span>
-                                    {% else %}
-                                        <span class="cantidad-negativa">-{{ mov.cantidad }}</span>
-                                    {% endif %}
-                                </td>
-                                <td class="text-center">
-                                    <strong>{{ mov.stock_anterior }}</strong> 
-                                    <span class="stock-cambio">→</span> 
-                                    <strong>{{ mov.stock_nuevo }}</strong>
-                                </td>
-                                <td>
-                                    <small class="text-muted">
-                                        {{ mov.motivo or '-' }}
-                                    </small>
-                                </td>
-                            </tr>
-                            {% endfor %}
-                        {% else %}
-                            <tr>
-                                <td colspan="7" class="sin-resultados">
-                                    <div style="font-size: 3em; margin-bottom: 10px;">📭</div>
-                                    <p class="mb-0">No hay movimientos registrados</p>
-                                    {% if filtro_tipo or filtro_sku %}
-                                    <small>Intenta cambiar los filtros</small>
-                                    {% endif %}
-                                </td>
-                            </tr>
-                        {% endif %}
-                    </tbody>
-                </table>
+                <div style="font-size:1.4rem; font-weight:700;">{{ stat.total_movimientos }}</div>
+                <div class="text-muted" style="font-size:.75rem;">{{ stat.total_unidades }} unidades</div>
             </div>
         </div>
     </div>
+    {% endfor %}
+</div>
+{% endif %}
 
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/js/bootstrap.bundle.min.js"></script>
-</body>
-</html>
+<!-- FILTROS DESKTOP -->
+<div class="card mb-3 d-none d-md-block">
+    <div class="card-body">
+        <form method="GET" action="{{ url_for('historial_stock') }}">
+            <div class="row g-3 align-items-end">
+                <div class="col-md-3">
+                    <label class="form-label fw-bold">Tipo de movimiento</label>
+                    <select name="tipo" class="form-select">
+                        <option value="" {% if not filtro_tipo %}selected{% endif %}>Todos</option>
+                        <option value="carga" {% if filtro_tipo == 'carga' %}selected{% endif %}>📦 Cargas</option>
+                        <option value="baja" {% if filtro_tipo == 'baja' %}selected{% endif %}>📉 Bajas</option>
+                        <option value="venta" {% if filtro_tipo == 'venta' %}selected{% endif %}>🛒 Ventas</option>
+                        <option value="ajuste" {% if filtro_tipo == 'ajuste' %}selected{% endif %}>⚙️ Ajustes / devoluciones</option>
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <label class="form-label fw-bold">Período</label>
+                    <select name="fecha" class="form-select">
+                        <option value="todo" {% if filtro_fecha == 'todo' %}selected{% endif %}>Todo el historial</option>
+                        <option value="hoy" {% if filtro_fecha == 'hoy' %}selected{% endif %}>Hoy</option>
+                        <option value="semana" {% if filtro_fecha == 'semana' %}selected{% endif %}>Última semana</option>
+                        <option value="mes" {% if filtro_fecha == 'mes' %}selected{% endif %}>Último mes</option>
+                    </select>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-bold">Buscar producto</label>
+                    <input type="text" name="sku" class="form-control" placeholder="SKU o nombre..." value="{{ filtro_sku }}">
+                </div>
+                <div class="col-md-2 d-flex gap-2">
+                    <button type="submit" class="btn btn-primary w-100"><i class="bi bi-funnel"></i> Filtrar</button>
+                    {% if hay_filtro %}
+                    <a href="{{ url_for('historial_stock') }}" class="btn btn-outline-secondary" title="Limpiar filtros"><i class="bi bi-x-lg"></i></a>
+                    {% endif %}
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- FILTROS MOBILE -->
+<div class="d-md-none mb-3">
+    <form method="GET" action="{{ url_for('historial_stock') }}" id="hs-form-mob">
+        <input type="hidden" name="tipo" id="hs-tipo" value="{{ filtro_tipo }}">
+        <input type="hidden" name="fecha" id="hs-fecha" value="{{ filtro_fecha }}">
+        <div class="filtros-mobile-panel">
+            <button type="button" class="filtros-mobile-toggle {% if hay_filtro %}open{% endif %}" id="hs-toggle" onclick="hsToggle()">
+                <span>🔍 Filtros</span><span class="arrow">▼</span>
+            </button>
+            <div class="filtros-mobile-body {% if hay_filtro %}open{% endif %}" id="hs-body">
+                <div class="fm-section-label">Buscar</div>
+                <input type="text" name="sku" class="fm-buscar" placeholder="SKU o nombre..." value="{{ filtro_sku }}">
+                <div class="fm-section-label">Tipo</div>
+                <div class="fm-chips">
+                    {% for v, txt in [('', 'Todos'), ('carga', '📦 Cargas'), ('baja', '📉 Bajas'), ('venta', '🛒 Ventas'), ('ajuste', '⚙️ Ajustes')] %}
+                    <span class="fm-chip {% if filtro_tipo == v %}active{% endif %}" onclick="hsChip('hs-tipo', '{{ v }}', this)">{{ txt }}</span>
+                    {% endfor %}
+                </div>
+                <div class="fm-section-label">Período</div>
+                <div class="fm-chips">
+                    {% for v, txt in [('todo', 'Todo'), ('hoy', 'Hoy'), ('semana', 'Semana'), ('mes', 'Mes')] %}
+                    <span class="fm-chip {% if filtro_fecha == v %}active{% endif %}" onclick="hsChip('hs-fecha', '{{ v }}', this)">{{ txt }}</span>
+                    {% endfor %}
+                </div>
+                <div class="fm-actions">
+                    <a href="{{ url_for('historial_stock') }}" class="fm-btn fm-btn-clear">Limpiar</a>
+                    <button type="submit" class="fm-btn fm-btn-primary">Aplicar</button>
+                </div>
+            </div>
+        </div>
+    </form>
+</div>
+
+<div class="d-flex align-items-center gap-2 mb-2">
+    <strong>Movimientos</strong>
+    <span class="badge bg-secondary">{{ movimientos|length }}</span>
+    {% if movimientos|length >= 500 %}<small class="text-muted">(últimos 500 — filtrá para ver más atrás)</small>{% endif %}
+</div>
+
+{% if movimientos %}
+<!-- TABLA DESKTOP -->
+<div class="table-responsive d-none d-md-block">
+    <table class="table table-hover table-sm align-middle bg-white shadow-sm">
+        <thead class="table-light">
+            <tr>
+                <th>Fecha</th>
+                <th>Tipo</th>
+                <th>SKU</th>
+                <th>Producto</th>
+                <th class="text-center">Cantidad</th>
+                <th class="text-center">Stock</th>
+                <th>Motivo</th>
+                <th>Usuario</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for mov in movimientos %}
+            <tr>
+                <td style="white-space:nowrap;">
+                    <small>{{ mov.fecha_movimiento|hora_ar('%d/%m/%Y') }}<br>
+                    <strong>{{ mov.fecha_movimiento|hora_ar('%H:%M') }}</strong></small>
+                </td>
+                <td>{{ badge_tipo(mov.tipo_movimiento) }}</td>
+                <td><strong>{{ mov.sku }}</strong></td>
+                <td><small>{{ mov.nombre_producto or '-' }}</small></td>
+                <td class="text-center">{{ cant(mov) }}</td>
+                <td class="text-center" style="white-space:nowrap;">{{ mov.stock_anterior }} <span class="text-muted">→</span> <strong>{{ mov.stock_nuevo }}</strong></td>
+                <td><small class="text-muted">{{ mov.motivo or '-' }}</small></td>
+                <td><small class="text-muted">{{ mov.usuario or '-' }}</small></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<!-- CARDS MOBILE -->
+<div class="d-md-none">
+    {% for mov in movimientos %}
+    <div class="card mb-2 shadow-sm">
+        <div class="card-body py-2 px-3">
+            <div class="d-flex justify-content-between align-items-start">
+                <div>
+                    <strong style="font-size:.9rem;">{{ mov.sku }}</strong>
+                    <div class="text-muted" style="font-size:.75rem;">{{ mov.nombre_producto or '-' }}</div>
+                </div>
+                <div class="text-end">
+                    <div style="font-size:1.1rem;">{{ cant(mov) }}</div>
+                    <div style="font-size:.75rem;">{{ mov.stock_anterior }} → <strong>{{ mov.stock_nuevo }}</strong></div>
+                </div>
+            </div>
+            <div class="d-flex justify-content-between align-items-center mt-1 gap-2">
+                <div class="d-flex align-items-center gap-2" style="min-width:0;">
+                    {{ badge_tipo(mov.tipo_movimiento) }}
+                    <small class="text-muted text-truncate">{{ mov.motivo or '' }}</small>
+                </div>
+                <small class="text-muted" style="white-space:nowrap;">{{ mov.fecha_movimiento|hora_ar('%d/%m %H:%M') }}</small>
+            </div>
+            {% if mov.usuario and mov.usuario != 'Sistema' %}
+            <div class="text-muted" style="font-size:.72rem;"><i class="bi bi-person"></i> {{ mov.usuario }}</div>
+            {% endif %}
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="text-center text-muted py-5">
+    <div style="font-size:2.5em;">📭</div>
+    <p class="mb-0">No hay movimientos registrados</p>
+    {% if hay_filtro %}<small>Probá cambiando los filtros</small>{% endif %}
+</div>
+{% endif %}
+
+<script>
+function hsToggle() {
+    document.getElementById('hs-toggle').classList.toggle('open');
+    document.getElementById('hs-body').classList.toggle('open');
+}
+function hsChip(campo, valor, el) {
+    document.getElementById(campo).value = valor;
+    el.parentElement.querySelectorAll('.fm-chip').forEach(c => c.classList.remove('active'));
+    el.classList.add('active');
+}
+</script>
+{% endblock %}

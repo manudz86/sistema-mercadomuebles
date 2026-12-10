@@ -22,7 +22,7 @@
         <td>{{ b.tipo }}</td>
         <td><code>{{ b.valor }}</code></td>
         <td class="small">{{ b.motivo or '' }}</td>
-        <td class="text-nowrap">{{ b.fecha_alta.strftime('%d/%m/%y %H:%M') if b.fecha_alta else '' }}</td>
+        <td class="text-nowrap">{{ b.fecha_alta|hora_ar('%d/%m/%y %H:%M') if b.fecha_alta else '' }}</td>
         <td>
           <form method="POST" action="{{ url_for('intentos_pago_blocklist_toggle', bl_id=b.id) }}" class="d-inline">
             {% if tipo_lista == 'allow' %}
@@ -51,7 +51,7 @@
       <h4 class="mb-0"><i class="bi bi-credit-card-2-front"></i> Intentos de pago — Payway</h4>
       <small class="text-muted">
         Todas las operaciones (acreditadas, rechazadas, anuladas) por fecha.
-        {% if ultima_sync %}Última actualización: {{ ultima_sync.strftime('%d/%m/%Y %H:%M') }}{% endif %}
+        {% if ultima_sync %}Última actualización: {{ ultima_sync|hora_ar('%d/%m/%Y %H:%M') }}{% endif %}
       </small>
     </div>
     <div class="col-auto">
@@ -179,7 +179,7 @@
       <tbody>
         {% for b in bloqueos %}
         <tr>
-          <td class="text-nowrap">{{ b.fecha.strftime('%d/%m/%y %H:%M') if b.fecha else '' }}</td>
+          <td class="text-nowrap">{{ b.fecha|hora_ar('%d/%m/%y %H:%M') if b.fecha else '' }}</td>
           <td>
             {% if 'velocidad' in (b.motivo or '') %}<span class="badge bg-warning text-dark">{{ b.motivo }}</span>
             {% else %}<span class="badge bg-danger">{{ b.motivo }}</span>{% endif %}

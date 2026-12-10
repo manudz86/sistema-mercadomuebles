@@ -79,7 +79,7 @@
           {% set color = {'INFO': '', 'WARNING': 'table-warning', 'ERROR': 'table-danger'} %}
           <tr class="{{ color.get(log.nivel, '') }}">
             <td class="text-muted">
-              {{ log.timestamp.strftime('%d/%m/%Y %H:%M:%S') if log.timestamp else '—' }}
+              {{ log.timestamp|hora_ar('%d/%m/%Y %H:%M:%S') if log.timestamp else '—' }}
             </td>
             <td>
               {% set badge = {'INFO': 'secondary', 'WARNING': 'warning text-dark', 'ERROR': 'danger'} %}

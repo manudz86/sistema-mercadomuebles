@@ -2718,7 +2718,8 @@ def pasar_a_proceso(venta_id):
         # HAY STOCK - PROCEDER CON DESCUENTO
         # ========================================
         for item in items:
-            descontar_stock_item(cursor, item, venta['ubicacion_despacho'])
+            descontar_stock_item(cursor, item, venta['ubicacion_despacho'],
+                                 f"Descuento por entrega: {venta['numero_venta']}")
         
         # Actualizar estado
         cursor.execute('''
@@ -2811,7 +2812,8 @@ def marcar_entregada(venta_id):
             
             # HAY STOCK - DESCONTAR
             for item in items:
-                descontar_stock_item(cursor, item, venta['ubicacion_despacho'])
+                descontar_stock_item(cursor, item, venta['ubicacion_despacho'],
+                                 f"Descuento por entrega: {venta['numero_venta']}")
         
         # Actualizar estado Y FECHA DE ENTREGA
         # NOTA: VPS corre en UTC; restamos 3 horas para guardar fecha/hora Argentina (GMT-3)
@@ -3079,7 +3081,8 @@ def pasar_a_proceso_multiple():
 
                 # HAY STOCK - PROCEDER CON DESCUENTO
                 for item in items:
-                    descontar_stock_item(cursor, item, venta['ubicacion_despacho'])
+                    descontar_stock_item(cursor, item, venta['ubicacion_despacho'],
+                                 f"Descuento por entrega: {venta['numero_venta']}")
                 
                 # Actualizar estado
                 cursor.execute('''
@@ -3217,7 +3220,8 @@ def marcar_entregadas_multiple():
 
                 # HAY STOCK - DESCONTAR
                 for item in items:
-                    descontar_stock_item(cursor, item, venta['ubicacion_despacho'])
+                    descontar_stock_item(cursor, item, venta['ubicacion_despacho'],
+                                 f"Descuento por entrega: {venta['numero_venta']}")
 
                 # Actualizar estado Y FECHA DE ENTREGA
                 # NOTA: VPS corre en UTC; restamos 3 horas para guardar fecha/hora Argentina (GMT-3)
@@ -3547,7 +3551,8 @@ def proceso_volver_activas(venta_id):
         
         # DEVOLVER STOCK (porque ya se había descontado)
         for item in items:
-            devolver_stock_item(cursor, item, venta['ubicacion_despacho'])
+            devolver_stock_item(cursor, item, venta['ubicacion_despacho'],
+                                f"Vuelve a Activas desde Proceso: {venta['numero_venta']}")
         
         # Actualizar estado a 'pendiente' (volver a activas)
         cursor.execute('''
@@ -3671,7 +3676,8 @@ def proceso_cancelar_devolver(venta_id):
         
         # DEVOLVER STOCK (lo opuesto a descontar)
         for item in items:
-            devolver_stock_item(cursor, item, venta['ubicacion_despacho'])
+            devolver_stock_item(cursor, item, venta['ubicacion_despacho'],
+                                f"Cancelada desde Proceso (devuelve stock): {venta['numero_venta']}")
         
         # Actualizar estado y agregar motivo si existe
         if motivo_cancelacion:
@@ -3758,7 +3764,8 @@ def proceso_volver_activas_multiple():
                 
                 # DEVOLVER STOCK (porque ya se había descontado)
                 for item in items:
-                    devolver_stock_item(cursor, item, venta['ubicacion_despacho'])
+                    devolver_stock_item(cursor, item, venta['ubicacion_despacho'],
+                                        f"Vuelve a Activas desde Proceso: {venta['numero_venta']}")
                 
                 # Actualizar estado a 'pendiente' (volver a activas)
                 cursor.execute('''
@@ -3960,7 +3967,8 @@ def proceso_cancelar_multiple():
                 
                 # DEVOLVER STOCK
                 for item in items:
-                    devolver_stock_item(cursor, item, venta['ubicacion_despacho'])
+                    devolver_stock_item(cursor, item, venta['ubicacion_despacho'],
+                                        f"Cancelada desde Proceso (devuelve stock): {venta['numero_venta']}")
                 
                 # Actualizar estado y agregar motivo si existe
                 if motivo_cancelacion:
@@ -4326,13 +4334,22 @@ def editar_venta(venta_id):
 # FUNCIÓN AUXILIAR: DEVOLVER STOCK (OPUESTO A DESCONTAR)
 # ============================================================================
 
-def devolver_stock_item(cursor, item, ubicacion_despacho):
+def _usuario_mov():
+    """Usuario logueado para movimientos_stock ('Sistema' si no hay request/login)."""
+    try:
+        return current_user.username if current_user.is_authenticated else 'Sistema'
+    except Exception:
+        return 'Sistema'
+
+
+def devolver_stock_item(cursor, item, ubicacion_despacho, motivo='Devolución de stock'):
     """
     Devuelve stock de un item (lo opuesto a descontar_stock_item)
     Considera:
     - Ubicación de despacho (DEP o FULL)
     - Descomposición de combos
     - Bases grandes (160, 180, 200) devuelven 2 bases chicas
+    Cada devolución queda registrada en movimientos_stock (tipo 'ajuste', con el motivo).
     """
     sku = item['sku']
     cantidad = item['cantidad']
@@ -4357,21 +4374,37 @@ def devolver_stock_item(cursor, item, ubicacion_despacho):
             tipo_comp = comp['tipo']
             
             # Devolver componente según ubicación
-            devolver_stock_simple(cursor, sku_comp, cant_comp, tipo_comp, ubicacion_despacho)
-    
+            devolver_stock_simple(cursor, sku_comp, cant_comp, tipo_comp, ubicacion_despacho, motivo)
+
     else:
         # Es producto simple
         cursor.execute('SELECT tipo FROM productos_base WHERE sku = %s', (sku,))
         prod = cursor.fetchone()
         tipo = prod['tipo'] if prod else 'colchon'
-        
-        devolver_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho)
+
+        devolver_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho, motivo)
 
 
-def devolver_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho):
+def devolver_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho, motivo='Devolución de stock'):
     """
     Devuelve stock de un producto simple según ubicación (SUMA en lugar de RESTAR)
+    y lo registra en movimientos_stock (tipo 'ajuste').
     """
+    def _devolver_y_registrar(sku_real, cant, campo='stock_actual'):
+        # campo es fijo ('stock_actual' o 'stock_full'), nunca viene del usuario
+        cursor.execute(f'SELECT {campo} AS st, nombre FROM productos_base WHERE sku = %s', (sku_real,))
+        prod = cursor.fetchone()
+        stock_anterior = int(prod['st'] or 0) if prod else 0
+        nombre_prod = prod['nombre'] if prod else sku_real
+        cursor.execute(f'UPDATE productos_base SET {campo} = {campo} + %s WHERE sku = %s', (cant, sku_real))
+        if prod:
+            cursor.execute("""
+                INSERT INTO movimientos_stock
+                    (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo, usuario)
+                VALUES (%s, %s, 'ajuste', %s, %s, %s, %s, %s)
+            """, (sku_real, nombre_prod, cant, stock_anterior, stock_anterior + cant,
+                  (motivo + (' (FULL)' if campo == 'stock_full' else ''))[:500], _usuario_mov()))
+
     # COMPAC: tiene _DEP y _FULL
     if '_DEP' in sku or '_FULL' in sku:
         if ubicacion_despacho == 'FULL':
@@ -4380,64 +4413,32 @@ def devolver_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho):
         else:
             # Devolver a _DEP
             sku_real = sku.replace('_FULL', '_DEP')
-        
-        cursor.execute('''
-            UPDATE productos_base 
-            SET stock_actual = stock_actual + %s 
-            WHERE sku = %s
-        ''', (cantidad, sku_real))
-    
+        _devolver_y_registrar(sku_real, cantidad)
+
     # ALMOHADAS: tienen stock_actual (DEP) y stock_full (FULL)
     elif tipo == 'almohada':
-        if ubicacion_despacho == 'FULL':
-            cursor.execute('''
-                UPDATE productos_base 
-                SET stock_full = stock_full + %s 
-                WHERE sku = %s
-            ''', (cantidad, sku))
-        else:
-            cursor.execute('''
-                UPDATE productos_base 
-                SET stock_actual = stock_actual + %s 
-                WHERE sku = %s
-            ''', (cantidad, sku))
-    
+        _devolver_y_registrar(sku, cantidad, 'stock_full' if ubicacion_despacho == 'FULL' else 'stock_actual')
+
     # BASES CHICAS (80200, 90200, 100200): devolver directamente
     elif tipo == 'base' and any(x in sku for x in ['80200', '90200', '100200']):
-        cursor.execute('''
-            UPDATE productos_base 
-            SET stock_actual = stock_actual + %s 
-            WHERE sku = %s
-        ''', (cantidad, sku))
-    
+        _devolver_y_registrar(sku, cantidad)
+
     # BASES GRANDES (160, 180, 200): devuelven 2 bases chicas
     elif tipo == 'base' and any(x in sku for x in ['160', '180', '200']):
         # Determinar SKU de bases chicas
         if '160' in sku:
             sku_chica = sku.replace('160', '80200')
-            cant_bases = cantidad * 2
         elif '180' in sku:
             sku_chica = sku.replace('180', '90200')
-            cant_bases = cantidad * 2
         elif '200' in sku:
             sku_chica = sku.replace('200', '100200')
-            cant_bases = cantidad * 2
         else:
             return
-        
-        cursor.execute('''
-            UPDATE productos_base 
-            SET stock_actual = stock_actual + %s 
-            WHERE sku = %s
-        ''', (cant_bases, sku_chica))
-    
+        _devolver_y_registrar(sku_chica, cantidad * 2)
+
     # OTROS: devolver a stock_actual
     else:
-        cursor.execute('''
-            UPDATE productos_base 
-            SET stock_actual = stock_actual + %s 
-            WHERE sku = %s
-        ''', (cantidad, sku))
+        _devolver_y_registrar(sku, cantidad)
 
 
 
@@ -4445,7 +4446,7 @@ def devolver_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho):
 # FUNCIÓN AUXILIAR: DESCONTAR STOCK
 # ============================================================================
 
-def descontar_stock_item(cursor, item, ubicacion_despacho):
+def descontar_stock_item(cursor, item, ubicacion_despacho, motivo='Descuento por entrega'):
     """
     Descuenta stock de un item considerando:
     - Ubicación de despacho (DEP o FULL)
@@ -4475,7 +4476,7 @@ def descontar_stock_item(cursor, item, ubicacion_despacho):
             tipo_comp = comp['tipo']
             
             # Descontar componente según ubicación
-            descontar_stock_simple(cursor, sku_comp, cant_comp, tipo_comp, ubicacion_despacho)
+            descontar_stock_simple(cursor, sku_comp, cant_comp, tipo_comp, ubicacion_despacho, motivo)
     
     else:
         # Es producto simple
@@ -4483,10 +4484,10 @@ def descontar_stock_item(cursor, item, ubicacion_despacho):
         prod = cursor.fetchone()
         tipo = prod['tipo'] if prod else 'colchon'
         
-        descontar_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho)
+        descontar_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho, motivo)
 
 
-def descontar_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho):
+def descontar_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho, motivo='Descuento por entrega'):
     """Descuenta stock de un producto simple según ubicación y registra en movimientos_stock"""
 
     def _descontar_y_registrar(sku_real, cant):
@@ -4501,8 +4502,8 @@ def descontar_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho):
         cursor.execute("""
             INSERT INTO movimientos_stock
                 (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo, usuario)
-            VALUES (%s, %s, 'venta', %s, %s, %s, 'Descuento por entrega', 'Sistema')
-        """, (sku_real, nombre_prod, cant, stock_anterior, stock_nuevo))
+            VALUES (%s, %s, 'venta', %s, %s, %s, %s, %s)
+        """, (sku_real, nombre_prod, cant, stock_anterior, stock_nuevo, motivo[:500], _usuario_mov()))
 
     # COMPAC: tiene _DEP y _FULL
     if '_DEP' in sku or '_FULL' in sku:
@@ -4526,8 +4527,9 @@ def descontar_stock_simple(cursor, sku, cantidad, tipo, ubicacion_despacho):
         cursor.execute("""
             INSERT INTO movimientos_stock
                 (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo, usuario)
-            VALUES (%s, %s, 'venta', %s, %s, %s, 'Descuento por entrega', 'Sistema')
-        """, (sku, nombre_prod, cantidad, stock_anterior, stock_anterior - cantidad))
+            VALUES (%s, %s, 'venta', %s, %s, %s, %s, %s)
+        """, (sku, nombre_prod, cantidad, stock_anterior, stock_anterior - cantidad,
+              (motivo + (' (FULL)' if ubicacion_despacho == 'FULL' else ''))[:500], _usuario_mov()))
 
     # BASES CHICAS (80200, 90200, 100200): descontar directamente
     elif tipo == 'base' and any(x in sku for x in ['80200', '90200', '100200']):
@@ -5298,7 +5300,8 @@ def historicas_volver_activas(venta_id):
             
             # Devolver stock de cada item
             for item in items:
-                devolver_stock_item(cursor, item, venta['ubicacion_despacho'])
+                devolver_stock_item(cursor, item, venta['ubicacion_despacho'],
+                                    f"Vuelve a Activas desde Históricas: {venta['numero_venta']}")
             
             # Cambiar estado a pendiente
             cursor.execute('''
@@ -5674,7 +5677,8 @@ def historicas_volver_activas_multiple():
                     
                     # Devolver stock de cada item usando la función existente
                     for item in items:
-                        devolver_stock_item(cursor, item, venta['ubicacion_despacho'])
+                        devolver_stock_item(cursor, item, venta['ubicacion_despacho'],
+                                            f"Vuelve a Activas desde Históricas: {venta['numero_venta']}")
                     
                     # Cambiar estado a pendiente
                     cursor.execute('''
@@ -6415,9 +6419,9 @@ def cargar_stock():
                     # Registrar en historial
                     cursor.execute('''
                         INSERT INTO movimientos_stock 
-                        (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s)
-                    ''', (sku, nombre_producto, 'carga', cantidad, stock_anterior, stock_nuevo, motivo))
+                        (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo, usuario)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ''', (sku, nombre_producto, 'carga', cantidad, stock_anterior, stock_nuevo, motivo, _usuario_mov()))
                     
                 else:  # stock_full
                     stock_anterior = prod['stock_full']
@@ -6428,9 +6432,9 @@ def cargar_stock():
                     # Registrar en historial
                     cursor.execute('''
                         INSERT INTO movimientos_stock 
-                        (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s)
-                    ''', (sku, nombre_producto, 'carga', cantidad, stock_anterior, stock_nuevo, motivo))
+                        (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo, usuario)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ''', (sku, nombre_producto, 'carga', cantidad, stock_anterior, stock_nuevo, motivo, _usuario_mov()))
             
             conn.commit()
             cursor.close()
@@ -6689,9 +6693,9 @@ def guardar_stock():
                         # Registrar movimiento
                         cursor.execute('''
                             INSERT INTO movimientos_stock 
-                            (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s)
-                        ''', (sku, nombre_producto, 'carga', cantidad_agregar, stock_anterior, stock_nuevo, 'Carga de stock nuevo'))
+                            (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo, usuario)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                        ''', (sku, nombre_producto, 'carga', cantidad_agregar, stock_anterior, stock_nuevo, 'Carga de stock nuevo', _usuario_mov()))
 
                         log_evento('INFO', 'stock', 'carga_stock',
                             f"Carga manual: {nombre_producto} ({sku}) +{cantidad_agregar} unidades. Stock: {stock_anterior} → {stock_nuevo}",
@@ -6783,9 +6787,9 @@ def bajar_stock_guardar():
             stock_nuevo = stock_anterior - cantidad_baja
             cursor.execute('UPDATE productos_base SET stock_actual = stock_actual - %s WHERE sku = %s', (cantidad_baja, sku))
             cursor.execute('''INSERT INTO movimientos_stock
-                (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
-            ''', (sku, nombre_producto, 'baja', cantidad_baja, stock_anterior, stock_nuevo, motivo))
+                (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo, usuario)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ''', (sku, nombre_producto, 'baja', cantidad_baja, stock_anterior, stock_nuevo, motivo, _usuario_mov()))
             log_evento('INFO', 'stock', 'baja_stock',
                 f"Baja manual: {nombre_producto} ({sku}) -{cantidad_baja} unidades. Stock: {stock_anterior} → {stock_nuevo}. Motivo: {motivo}",
                 sku=sku, usuario=current_user.username if current_user.is_authenticated else 'Sistema')
@@ -6864,8 +6868,8 @@ def historial_stock():
             params.append(f'%{filtro_sku}%')
         
         # Filtro de fecha
-        if filtro_fecha == 'hoy':
-            query += " AND DATE(fecha_movimiento) = CURDATE()"
+        if filtro_fecha == 'hoy':   # fecha_movimiento está en UTC: "hoy" es el día argentino
+            query += " AND fecha_movimiento >= DATE(UTC_TIMESTAMP() - INTERVAL 3 HOUR) + INTERVAL 3 HOUR"
         elif filtro_fecha == 'semana':
             query += " AND fecha_movimiento >= DATE_SUB(NOW(), INTERVAL 7 DAY)"
         elif filtro_fecha == 'mes':
@@ -6986,19 +6990,19 @@ def transferir_stock_guardar():
                         
                         cursor.execute('''
                             INSERT INTO movimientos_stock 
-                            (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s)
+                            (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo, usuario)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                         ''', (sku_dep, nombre_base, 'baja', cantidad_transferir, 
                               stock_dep_anterior, stock_dep_anterior - cantidad_transferir, 
-                              motivo_baja))
+                              motivo_baja, _usuario_mov()))
                         
                         cursor.execute('''
                             INSERT INTO movimientos_stock 
-                            (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s)
+                            (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo, usuario)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                         ''', (sku_full, nombre_base, 'carga', cantidad_transferir, 
                               stock_full_anterior, stock_full_anterior + cantidad_transferir, 
-                              motivo_carga))
+                              motivo_carga, _usuario_mov()))
                         
                         transferencias += 1
         
@@ -7034,19 +7038,19 @@ def transferir_stock_guardar():
                         
                         cursor.execute('''
                             INSERT INTO movimientos_stock 
-                            (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s)
+                            (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo, usuario)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                         ''', (sku_alm, nombre, 'baja', cantidad_transferir, 
                               stock_dep_anterior, stock_dep_anterior - cantidad_transferir, 
-                              motivo_baja))
+                              motivo_baja, _usuario_mov()))
                         
                         cursor.execute('''
                             INSERT INTO movimientos_stock 
-                            (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s)
+                            (sku, nombre_producto, tipo_movimiento, cantidad, stock_anterior, stock_nuevo, motivo, usuario)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                         ''', (sku_alm, nombre, 'carga', cantidad_transferir, 
                               stock_full_anterior, stock_full_anterior + cantidad_transferir, 
-                              motivo_carga))
+                              motivo_carga, _usuario_mov()))
                         
                         transferencias += 1
         

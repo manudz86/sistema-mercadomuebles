@@ -1,5 +1,11 @@
 import os, json, time, re, threading
 from datetime import datetime, date, timedelta
+
+
+def _ahora_ar():
+    """Hora Argentina (UTC-3) como datetime naive. El VPS corre en UTC (datetime.now() es UTC);
+    la conexión MySQL de este módulo ya usa time_zone -03:00, así que lo leído de la DB ya viene en AR."""
+    return datetime.utcnow() - timedelta(hours=3)
 import requests
 import mysql.connector
 from flask import Blueprint, request, jsonify
@@ -513,7 +519,7 @@ def get_productos_context():
     # Demora sin stock
     dem_row = _q("SELECT valor FROM configuracion WHERE clave = 'demora_sin_stock'")
     demora_dias = int(dem_row[0]['valor']) if dem_row and dem_row[0]['valor'] else 0
-    fecha_demora = (date.today() + timedelta(days=demora_dias)).strftime('%d/%m/%Y') if demora_dias else None
+    fecha_demora = (_ahora_ar().date() + timedelta(days=demora_dias)).strftime('%d/%m/%Y') if demora_dias else None
 
     def estado_stock(stock, linea, tipo, modelo):
         """Devuelve la etiqueta de disponibilidad para el contexto del bot."""
@@ -753,9 +759,8 @@ def get_system_prompt():
     productos = get_productos_context()
     promos = get_promos_context()
     # Horario de atención
-    now = datetime.now()
-    # Argentina es UTC-3
-    hora_arg = (now.hour - 3) % 24
+    now = _ahora_ar()   # Argentina es UTC-3 (hora y día de la semana argentinos)
+    hora_arg = now.hour
     dia_semana = now.weekday()  # 0=lunes, 6=domingo
     en_horario = (dia_semana < 5 and 8 <= hora_arg < 17)
     horario_txt = (
@@ -1182,7 +1187,10 @@ def procesar_mensaje(phone, texto):
         ultimo_ts = rows[0].get('fecha')
         if ultimo_ts:
             if hasattr(ultimo_ts, 'replace'):
-                ultimo_ts = ultimo_ts.replace(tzinfo=timezone.utc) if ultimo_ts.tzinfo is None else ultimo_ts
+                # la conexión usa time_zone -03:00 → fecha viene en hora Argentina (antes se tomaba
+                # como UTC y la sesión se cortaba a las 5 hs reales en vez de 8)
+                _ar = timezone(timedelta(hours=-3))
+                ultimo_ts = ultimo_ts.replace(tzinfo=_ar) if ultimo_ts.tzinfo is None else ultimo_ts
             from datetime import datetime as _dt
             ahora = _dt.now(timezone.utc)
             diff_horas = (ahora - ultimo_ts).total_seconds() / 3600
@@ -1455,7 +1463,9 @@ def wa_admin():
 @whatsapp_bp.route('/admin/whatsapp/chats')
 def wa_chats():
     """Lista de conversaciones con último mensaje."""
-    fecha = request.args.get('fecha', datetime.now().strftime('%Y-%m-%d'))
+    # la conexión de este módulo usa time_zone -03:00: fecha ya sale en hora Argentina.
+    # El día por defecto tiene que ser el argentino (datetime.now() del VPS es UTC).
+    fecha = request.args.get('fecha', _ahora_ar().strftime('%Y-%m-%d'))
     rows = _q("""
         SELECT phone,
                COUNT(*) as total_msgs,
@@ -1476,7 +1486,7 @@ def wa_chats():
 @whatsapp_bp.route('/admin/whatsapp/chat/<phone>')
 def wa_chat_detalle(phone):
     """Mensajes de una conversación."""
-    fecha = request.args.get('fecha', datetime.now().strftime('%Y-%m-%d'))
+    fecha = request.args.get('fecha', _ahora_ar().strftime('%Y-%m-%d'))
     rows = _q("""
         SELECT id, fecha, rol, contenido, derivado
         FROM wa_mensajes
@@ -1491,10 +1501,10 @@ def wa_chat_detalle(phone):
 def wa_fechas():
     """Fechas con actividad."""
     rows = _q("""
-        SELECT DATE(fecha) as fecha, COUNT(DISTINCT phone) as chats, COUNT(*) as msgs
+        SELECT DATE(fecha) as dia, COUNT(DISTINCT phone) as chats, COUNT(*) as msgs
         FROM wa_mensajes
-        GROUP BY DATE(fecha)
-        ORDER BY fecha DESC
+        GROUP BY dia
+        ORDER BY dia DESC
         LIMIT 30
     """)
-    return jsonify({'fechas': [{'fecha': str(r['fecha']), 'chats': r['chats'], 'msgs': r['msgs']} for r in rows]})
+    return jsonify({'fechas': [{'fecha': str(r['dia']), 'chats': r['chats'], 'msgs': r['msgs']} for r in rows]})

@@ -612,7 +612,7 @@
                             </button>
                             <br>
                             <small class="text-muted" style="font-size: 0.75em;">
-                                {{ venta.factura_fecha_generacion.strftime('%d/%m %H:%M') }}
+                                {{ venta.factura_fecha_generacion|hora_ar('%d/%m %H:%M') }}
                             </small>
                         {% else %}
                             <button type="button"
@@ -642,7 +642,7 @@
                     {% if venta.canal == 'Mercado Libre' and (venta.metodo_envio == 'Flete Propio' or venta.tipo_entrega in ['retiro','Retiro'] or not venta.metodo_envio) %}
                         {% if venta.ml_entregado_at %}
                             <button type="button" class="btn btn-sm btn-success mb-1" disabled
-                                    title="Entrega reportada a ML el {{ venta.ml_entregado_at.strftime('%d/%m %H:%M') }}">
+                                    title="Entrega reportada a ML el {{ venta.ml_entregado_at|hora_ar('%d/%m %H:%M') }}">
                                 <i class="bi bi-check-circle-fill"></i> Entregado en ML
                             </button>
                         {% else %}
