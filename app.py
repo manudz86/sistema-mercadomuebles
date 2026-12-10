@@ -9942,6 +9942,36 @@ def ml_request(method, url, access_token, json_data=None, params=None, max_retri
 
     return r
 
+
+class _RespMultiget:
+    """Imita la respuesta del multiget /items?ids= de ML ([{code, body}, ...])."""
+    status_code = 200
+
+    def __init__(self, filas):
+        self._filas = filas
+
+    def json(self):
+        return self._filas
+
+
+def ml_items_multiget(ids, access_token, attributes=None):
+    """Reemplazo de GET /items?ids=... : ML lo dio de baja (403 ResourceDeprecated,
+    dic-2026). Pide cada publi a /items/{id} y devuelve lo mismo que el multiget,
+    así los llamadores no cambian. Respeta el rate limit de ml_request."""
+    params = {'attributes': attributes} if attributes else None
+    filas = []
+    for mla in ids:
+        try:
+            r = ml_request('get', f'https://api.mercadolibre.com/items/{mla}', access_token, params=params)
+            body = r.json() if r.status_code == 200 else {}
+        except Exception:
+            r, body = None, {}
+        if not isinstance(body, dict):
+            body = {}
+        body.setdefault('id', mla)
+        filas.append({'code': r.status_code if r is not None else 0, 'body': body})
+    return _RespMultiget(filas)
+
 def _envio_label(shipping):
     """
     Convierte el bloque shipping de ML a (label, color_bg, color_fg) para mostrar en UI.
@@ -10060,8 +10090,7 @@ def obtener_datos_ml_batch(mla_ids, access_token):
 
     for chunk in chunks:
         try:
-            r = ml_request('get', 'https://api.mercadolibre.com/items', access_token,
-                           params={'ids': ','.join(chunk)})
+            r = ml_items_multiget(chunk, access_token)
 
             if r.status_code != 200:
                 for mla_id in chunk:
@@ -10327,8 +10356,7 @@ def _cuotas_reales_map(access_token, mlas):
     for i in range(0, len(mlas), 20):
         chunk = mlas[i:i + 20]
         try:
-            r = ml_request('get', 'https://api.mercadolibre.com/items', access_token,
-                           params={'ids': ','.join(chunk), 'attributes': 'id,listing_type_id,tags'})
+            r = ml_items_multiget(chunk, access_token, attributes='id,listing_type_id,tags')
             if r.status_code != 200:
                 continue
             for w in r.json():
@@ -20020,9 +20048,8 @@ def refrescar_catalogo_mla(log=print):
     for i in range(0, len(mlas), 20):          # 20 ids: tope del multiget de ML
         chunk = mlas[i:i + 20]
         try:
-            r = ml_request('get', 'https://api.mercadolibre.com/items', tok,
-                           params={'ids': ','.join(chunk),
-                                   'attributes': 'id,catalog_listing,catalog_product_id,status'})
+            r = ml_items_multiget(chunk, tok,
+                                  attributes='id,catalog_listing,catalog_product_id,status')
         except Exception:
             fallidas += len(chunk)
             continue

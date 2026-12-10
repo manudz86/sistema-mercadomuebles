@@ -93,12 +93,12 @@ def main():
         ids = [x for x in rest[0].replace(' ', '').split(',') if x]
         att = campos or 'id,title,status,price,available_quantity,catalog_product_id,shipping'
         sk = _skus_por_mla()
-        for j in range(0, len(ids), 20):
-            r = _get('/items', token, {'ids': ','.join(ids[j:j + 20]), 'attributes': att})
-            for w in (r.json() or []):
-                b = w.get('body') or {}
-                b['_sku_local'] = sk.get(b.get('id'))
-                _pp(b)
+        # El multiget /items?ids= lo dio de baja ML (403 ResourceDeprecated): de a una.
+        for mla in ids:
+            r = _get(f'/items/{mla}', token, {'attributes': att})
+            b = r.json() if r.status_code == 200 else {'id': mla, '_http': r.status_code}
+            b['_sku_local'] = sk.get(b.get('id'))
+            _pp(b)
 
     elif cmd == 'catalogo':
         if not rest:
