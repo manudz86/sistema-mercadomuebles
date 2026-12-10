@@ -12,4 +12,6 @@ for mapa in ('compra', 'venta'):
     print(f'{mapa}: {len(cambios)} cambios de {len(vb)}')
     for k, x, y in cambios:
         pct = f'{(y / x - 1) * 100:+.1f}%' if x and y else ''
-        print(f'   {k:12} {x if x is None else round(x):>10} → {y if y is None else round(y):>10}  {pct}')
+        fx = '—' if x is None else round(x)
+        fy = '—' if y is None else round(y)
+        print(f'   {k:12} {fx:>10} → {fy:>10}  {pct}')
