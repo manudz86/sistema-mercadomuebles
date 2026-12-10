@@ -20493,7 +20493,7 @@ def _get_precio_costos_sku(sku, porcentajes_ml=None, recargo_flex=0, recargo_alm
                       for r in query_db("SELECT clave, valor, desc_adicional FROM cannon_descuentos WHERE tipo = 'descuento_linea'")}
 
         def _detectar_clave_simple(desc, sku_up):
-            desc = (desc or '').upper()
+            desc = _norm_desc_cannon(desc)
             sku_check = sku_up.replace('_DEP', '').replace('_FULL', '')
             # CTR80 — caso especial, solo prontopago
             if sku_check == 'CTR80': return 'ctr80'
@@ -20627,9 +20627,18 @@ def _get_precio_costos_sku(sku, porcentajes_ml=None, recargo_flex=0, recargo_alm
         print(f"[_get_precio_costos_sku] Error: {e}")
         return None
 
+def _norm_desc_cannon(desc):
+    """Descripción Cannon en mayúsculas con las siglas expandidas: Cannon escribe 'PTOP' (Pillow Top)
+    y 'EP' (Europillow), no 'PILLOW'/'EUROPILLOW'. Sin esto, p.ej. 'COL EXCLUSIVE PTOP ...' caía en la
+    línea 'exclusive' (con su desc. adicional) en vez de 'exclusive_pillow'."""
+    d = f" {(desc or '').upper()} "
+    d = d.replace(' PTOP ', ' PILLOW ').replace(' EP ', ' EUROPILLOW ')
+    return d.strip()
+
+
 COSTOS_MODELOS_CLAVES = [
     'tropical','princess_20','princess_23','especial_de_lujo',
-    'exclusive','exclusive_pillow','renovation','renovation_europillow',
+    'exclusive','exclusive_pillow','exclusive_europillow','renovation','renovation_europillow',
     'sonar','platino','doral','doral_pillow','sublime','sublime_europillow',
     'bases','almohadas',
 ]
@@ -20704,7 +20713,7 @@ def _build_precio_costos_map():
             sku = r['sku']
             sku_up = sku.upper()
             sku_check = sku_up.replace('_DEP', '').replace('_FULL', '')
-            desc = (r['descripcion'] or '').upper()
+            desc = _norm_desc_cannon(r['descripcion'])
             # Detección de clave (mismo orden que _detectar_clave en costos_calcular)
             clave = None
             if sku_check == 'CTR80':
@@ -20716,9 +20725,10 @@ def _build_precio_costos_map():
                 clave = 'bases'
             elif sku_up in ('CLASICA','SUBLIME','CERVICAL','RENOVATION','PLATINO','DORAL','DUAL','EXCLUSIVE') or desc.startswith('ALM'):
                 clave = 'almohadas'
-            elif 'EUROPILLOW' in desc:
-                clave = 'sublime_europillow' if 'SUBLIME' in desc else 'renovation_europillow'
-            elif 'PILLOW' in desc or 'PIL' in desc:
+            elif 'EUROPILLOW' in desc and any(m in desc for m in ('SUBLIME', 'RENOVATION', 'EXCLUSIVE')):
+                clave = ('sublime_europillow' if 'SUBLIME' in desc else
+                         'exclusive_europillow' if 'EXCLUSIVE' in desc else 'renovation_europillow')
+            elif 'PILLOW' in desc or 'PIL' in desc:   # incluye DORAL EP → doral_pillow
                 clave = 'exclusive_pillow' if 'EXCLUSIVE' in desc else 'doral_pillow'
             elif 'PRINCESS' in desc: clave = 'princess_23' if '23' in desc else 'princess_20'
             elif 'ESPECIAL DE LUJO' in desc: clave = 'especial_de_lujo'
@@ -21167,13 +21177,15 @@ def _build_precio_compra_map():
             sku = r['sku']
             sku_up = sku.upper()
             sku_check = sku_up.replace('_DEP', '').replace('_FULL', '')
-            desc = (r['descripcion'] or '').upper()
+            desc = _norm_desc_cannon(r['descripcion'])
             clave = None
             if sku_check == 'CTR80':              clave = 'ctr80'
             elif sku_check in ('CCO80','CCO100','CCO140','CCO160'): clave = 'compac'
             elif sku_up.startswith('BASE_') or desc.startswith('SOM') or desc.startswith('BASE'): clave = 'bases'
             elif sku_up in ('CLASICA','SUBLIME','CERVICAL','RENOVATION','PLATINO','DORAL','DUAL','EXCLUSIVE') or desc.startswith('ALM'): clave = 'almohadas'
-            elif 'EUROPILLOW' in desc: clave = 'sublime_europillow' if 'SUBLIME' in desc else 'renovation_europillow'
+            elif 'EUROPILLOW' in desc and any(m in desc for m in ('SUBLIME', 'RENOVATION', 'EXCLUSIVE')):
+                clave = ('sublime_europillow' if 'SUBLIME' in desc else
+                         'exclusive_europillow' if 'EXCLUSIVE' in desc else 'renovation_europillow')
             elif 'PILLOW' in desc or 'PIL' in desc: clave = 'exclusive_pillow' if 'EXCLUSIVE' in desc else 'doral_pillow'
             elif 'PRINCESS' in desc: clave = 'princess_23' if '23' in desc else 'princess_20'
             elif 'ESPECIAL DE LUJO' in desc: clave = 'especial_de_lujo'
@@ -21912,7 +21924,7 @@ def costos_calcular():
     """, ('BASE%',))}
 
     def _detectar_clave(descripcion, sku=''):
-        desc = (descripcion or '').upper()
+        desc = _norm_desc_cannon(descripcion)
         sku_up = (sku or '').upper()
         sku_check = sku_up.replace('_DEP', '').replace('_FULL', '')
         # CTR80 — caso especial, solo prontopago, sin otros descuentos
@@ -21933,6 +21945,7 @@ def costos_calcular():
         if 'EUROPILLOW' in desc or 'EURO PILLOW' in desc:
             if 'SUBLIME' in desc: return 'sublime_europillow'
             if 'RENOVATION' in desc: return 'renovation_europillow'
+            if 'EXCLUSIVE' in desc: return 'exclusive_europillow'
         if 'PILLOW' in desc or 'PIL' in desc:
             if 'EXCLUSIVE' in desc: return 'exclusive_pillow'
             if 'DORAL' in desc: return 'doral_pillow'
