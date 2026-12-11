@@ -423,7 +423,7 @@
                             {% endif %}
                         {% endif %}
 
-                        {% set _at = (atene_flex or {}).get(venta.numero_venta|replace('ML-', '')) if (venta.metodo_envio == 'Flex' or (venta.metodo_envio == 'Flete Propio' and not (venta.numero_venta or '').startswith('ML-'))) else none %}
+                        {% set _at = (atene_flex or {}).get(venta.numero_venta|replace('ML-', '')) if venta.metodo_envio in ('Flex', 'Flete Propio') else none %}
                         {% if _at %}
                             <br>
                             {% if _at.stage == 'initiated' %}

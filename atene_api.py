@@ -189,6 +189,7 @@ def armar_orden_flex(venta, shipment, productos, warehouse_id, servicio='flex_se
 
 # ------------------------------------------------- ventas propias (tienda web / manuales)
 SERVICIO_PROPIO = 'prime'          # flete propio no-ML; a confirmar con Atené
+SERVICIO_ME1 = 'me1'               # flete propio de ML: Atené la importa sola (sale_number = ID de envío)
 CAMPOS_DESTINO = ('street', 'number', 'floor', 'city', 'province', 'zip')
 CAMPOS_OBLIGATORIOS = ('street', 'number', 'city', 'province', 'zip')
 _CABA = 'Ciudad Autónoma de Buenos Aires'

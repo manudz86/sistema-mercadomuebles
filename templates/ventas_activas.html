@@ -404,7 +404,7 @@
                     <i class="bi bi-arrow-right-circle"></i> Pasar a Proceso
                 </button>
                 {% if atene_cargar %}
-                <button type="button" class="btn btn-warning" title="Cargar en Atené las Flex y flete propio (web/manual) seleccionadas y pasarlas a Proceso de envío"
+                <button type="button" class="btn btn-warning" title="Cargar en Atené las Flex y flete propio (web/manual y ME1 de ML) seleccionadas y pasarlas a Proceso de envío"
                         onclick="enviarAtene(Array.from(document.querySelectorAll('.venta-checkbox-desktop:checked')).map(cb => cb.value), this)">
                     🚚 Enviar a Atené
                 </button>
@@ -666,9 +666,10 @@
                         </div>
                         {% endif %}
 
-                        {# Flete propio de la tienda web / manual: se carga en Atené (prime) con la dirección confirmada #}
-                        {% if venta.metodo_envio == 'Flete Propio' and not (venta.numero_venta or '').startswith('ML-') %}
-                        {% set _atp = (atene_flex or {}).get(venta.numero_venta) %}
+                        {# Flete propio: tienda web / manual → Atené (prime) con la dirección confirmada;
+                           ML (ME1) → Atené ya la importó, se le cargan nuestros bultos #}
+                        {% if venta.metodo_envio == 'Flete Propio' %}
+                        {% set _atp = (atene_flex or {}).get(venta.numero_venta|replace('ML-', '')) %}
                         {% if _atp or atene_cargar %}
                         <br>
                         <div class="d-flex gap-1 mt-1">
@@ -960,7 +961,7 @@
                 <button class="btn btn-sm btn-primary"
                         onclick="confirmarAccion('{{ venta.id }}', 'proceso', '{{ venta.numero_venta }}')">
                     <i class="bi bi-arrow-right-circle"></i> Proceso</button>
-                {% if atene_cargar and (venta.metodo_envio == 'Flex' or (venta.metodo_envio == 'Flete Propio' and not (venta.numero_venta or '').startswith('ML-'))) and not (atene_flex or {}).get(venta.numero_venta|replace('ML-', '')) %}
+                {% if atene_cargar and venta.metodo_envio in ('Flex', 'Flete Propio') and not (atene_flex or {}).get(venta.numero_venta|replace('ML-', '')) %}
                 <button type="button" class="btn btn-sm btn-outline-warning"
                         onclick="enviarAtene(['{{ venta.id }}'], this)"
                         title="Cargar en Atené y pasar a Proceso de envío">🚚 Enviar a Atené</button>
@@ -1347,7 +1348,7 @@ async function enviarAtene(ids, boton) {
     const nFlex = enviables.length - propias.length;
     let h = `<div class="alert alert-warning py-2 small mb-2">Se cargan en Atené y pasan a <b>Proceso de envío</b> (se descuenta el stock).
              Revisá la dirección de las de flete propio: lo marcado en rojo hay que completarlo.</div>`;
-    if (nFlex) h += `<div class="small text-muted mb-2">+ ${nFlex} venta(s) Flex: se cargan como siempre, con la etiqueta de ML.</div>`;
+    if (nFlex) h += `<div class="small text-muted mb-2">+ ${nFlex} venta(s) de ML (Flex / ME1): se cargan sin revisar dirección, la toma Atené de ML.</div>`;
     if (otras.length) h += `<div class="small text-danger mb-2">No se envían: ${otras.map(v => _escAt(v.numero_venta + ' (' + v.motivo + ')')).join(', ')}</div>`;
     for (const v of propias) {
         const d = v.destino || {};

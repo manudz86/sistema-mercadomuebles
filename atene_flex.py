@@ -221,6 +221,111 @@ def cargar_venta_propia(venta_id, destino, origen='manual', usuario=None, simula
                    f"{orden.get('total_pieces')} bulto(s)"}
 
 
+def es_me1(venta):
+    """Venta de ML con flete propio (ME1). Atené la importa sola de ML; nosotros le corregimos los
+    productos con nuestros bultos y así la marcamos para operar. Las de Zippin NUNCA (método Zippin)."""
+    return (venta.get('metodo_envio') == 'Flete Propio'
+            and (venta.get('numero_venta') or '').startswith('ML-'))
+
+
+def orden_me1(sale_number):
+    """Orden ME1 de Atené con ese sale_number (= ID de envío de ML), o None."""
+    r = A.buscar_por_venta(sale_number)
+    r.raise_for_status()
+    fil = [o for o in (r.json().get('data') or []) if str(o.get('sale_number')) == str(sale_number)
+           and o.get('delivery_service') == A.SERVICIO_ME1
+           and ((o.get('status') or {}).get('status') if isinstance(o.get('status'), dict)
+                else o.get('status')) not in ('canceled', 'cancelled')]
+    return max(fil, key=lambda o: o['id']) if fil else None
+
+
+def cargar_venta_me1(venta_id, origen='manual', usuario=None, simular=False, envio_atene=None):
+    """ME1 (flete propio de ML): busca la orden que Atené importó de ML (sale_number = ID de envío)
+    y le reemplaza los productos por nuestros bultos (PUT order_products/by_sale_number). No crea
+    nada: si Atené todavía no la importó, no se carga. Mismo formato de respuesta que cargar_venta.
+    envio_atene: solo para probar en staging (las órdenes ME1 de staging son de mentira)."""
+    _, query_one, _, cargar_ml_token = _app()
+
+    def salto(msg, order_id=None):
+        return {'ok': False, 'saltada': True, 'msg': msg, 'order_id': order_id, 'confirmar': False}
+
+    venta = query_one("SELECT id, numero_venta, metodo_envio, estado_entrega, "
+                      "COALESCE(cancelada_en_ml,0) AS cancelada_en_ml FROM ventas WHERE id=%s", (venta_id,))
+    if not venta:
+        return salto('venta inexistente')
+    if not es_me1(venta):
+        return salto('solo ventas de ML con flete propio (ME1)')
+    if venta['cancelada_en_ml']:
+        return salto('cancelada en ML')
+    previa = query_one("SELECT atene_order_id FROM atene_envios WHERE venta_id=%s AND ambiente=%s",
+                       (venta_id, ambiente()))
+    if previa and previa['atene_order_id']:
+        return salto(f"ya estaba cargada en Atené (orden {previa['atene_order_id']})", previa['atene_order_id'])
+
+    tok = cargar_ml_token()
+    if not tok:
+        return {'ok': False, 'saltada': False, 'msg': 'sin token de ML', 'order_id': None}
+    H = {'Authorization': f'Bearer {tok}'}
+    o = requests.get(f"{ML}/orders/{venta['numero_venta'][3:]}", headers=H, timeout=20).json()
+    if o.get('status') == 'cancelled':
+        return salto('orden cancelada en ML')
+    sid = (o.get('shipping') or {}).get('id')
+    if not sid:
+        return salto('la venta de ML no tiene envío de ML (entrega a acordar): Atené no la importa')
+    sh = requests.get(f'{ML}/shipments/{sid}', headers=H, timeout=20).json()
+    if sh.get('mode') != 'me1':
+        return salto(f"el envío de ML no es ME1 ({sh.get('mode')}/{sh.get('logistic_type')})")
+    if sh.get('status') in ('shipped', 'delivered', 'not_delivered', 'cancelled'):
+        return salto(f"envío ML ya {sh.get('status')}")
+
+    sn = str(envio_atene or sid)
+    orden = orden_me1(sn)
+    if not orden:
+        return {'ok': False, 'saltada': False, 'order_id': None,
+                'msg': f'Atené todavía no importó esta venta de ML (envío {sn}); probá en un rato'}
+    if orden.get('delivery_stage') != 'initiated':
+        return salto(f"la orden {orden['id']} de Atené ya está {orden.get('delivery_stage')}", orden['id'])
+    base = {'origen': origen, 'usuario': usuario, 'servicio': A.SERVICIO_ME1, 'sale_number': sn,
+            'ml_shipment_id': sid, 'estado_ml': sh.get('status')}
+    try:
+        prods = A.bultos_de_venta(venta_id)
+        if simular:
+            return {'ok': True, 'saltada': False, 'order_id': None, 'productos': prods,
+                    'msg': f"SE CORREGIRÍA la orden {orden['id']} (envío {sn}): "
+                           f"{sum(p['quantity'] for p in prods)} bulto(s)"}
+        r = A.corregir_productos(sn, prods)
+        d = r.json() if r.headers.get('content-type', '').startswith('application/json') else {}
+        nueva = d.get('data') or {}
+    except Exception as e:
+        if not simular:
+            _guardar(venta, False, **base, error=f'{e}'[:500])
+        return {'ok': False, 'saltada': False, 'msg': f'error armando/enviando: {e}', 'order_id': None}
+    if r.status_code != 200 or not nueva.get('id'):
+        err = d.get('message') or d.get('error') or d.get('errors') or r.text[:300]
+        if r.status_code == 403:
+            err = f'la orden ya fue retirada ({err})'
+        _guardar(venta, False, **base, error=f'{r.status_code} {err}'[:500])
+        return {'ok': False, 'saltada': False, 'msg': f'Atené respondió {r.status_code}: {err}', 'order_id': None}
+    _guardar(venta, True, **base, atene_order_id=nueva['id'], bultos=nueva.get('total_pieces'),
+             precio=nueva.get('total_price'))
+    A.ordenes_cargadas(A.SERVICIO_ME1, ttl=0)   # que el botón 🚚 Atené aparezca ya
+    return {'ok': True, 'saltada': False, 'order_id': nueva['id'],
+            'msg': f"ME1 marcada en Atené: orden {nueva['id']}, {nueva.get('total_pieces')} bulto(s)"}
+
+
+def me1_marcadas(venta_ids):
+    """{venta_id: sale_number} de las ME1 que marcamos nosotros en Atené (ambiente actual). Solo
+    esas muestran etiqueta: Atené importa todas las ME1 de ML (también las de Zippin)."""
+    if not venta_ids:
+        return {}
+    query_db, _, _, _ = _app()
+    marcas = ','.join(['%s'] * len(venta_ids))
+    return {r['venta_id']: r['sale_number'] for r in query_db(
+        f"SELECT venta_id, sale_number FROM atene_envios WHERE ambiente=%s AND servicio=%s "
+        f"AND atene_order_id IS NOT NULL AND venta_id IN ({marcas})",
+        (ambiente(), A.SERVICIO_ME1, *venta_ids))}
+
+
 def candidatas():
     """Flex de ML pendientes en Ventas activas sin orden en Atené (para el script de prueba)."""
     query_db, _, _, _ = _app()
@@ -234,7 +339,8 @@ def sync_estados():
     """Informa a Atené el status actual de ML de las órdenes abiertas (últimos 15 días)."""
     query_db, _, execute_db, cargar_ml_token = _app()
     filas = query_db("SELECT id, venta_id, sale_number, ml_shipment_id, estado_enviado FROM atene_envios "
-                     "WHERE ambiente=%s AND atene_order_id IS NOT NULL AND ml_shipment_id IS NOT NULL "
+                     "WHERE ambiente=%s AND servicio='flex_select' "   # ME1: los estados los maneja Atené
+                     "AND atene_order_id IS NOT NULL AND ml_shipment_id IS NOT NULL "
                      "AND COALESCE(estado_enviado,'') NOT IN ('delivered','cancelled','not_delivered') "
                      "AND creado >= UTC_TIMESTAMP() - INTERVAL 15 DAY", (ambiente(),))
     if not filas:
