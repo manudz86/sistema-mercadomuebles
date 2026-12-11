@@ -57,6 +57,7 @@ def cot_atene(bultos, declarado, cp):
             if not s.get('success'):
                 return None, (s.get('error') or 'sin tarifa')[:120], None
             res = s['result']
+            DIMS[cp] = res.get('dimensions') or {}
             return (float(res['costs']['total_price']), res['shipment'].get('delivery_date_text_tag', ''),
                     res['costs'])
     return None, f'no ofrece {SERVICIO}', None
@@ -91,10 +92,19 @@ def cot_zipnova(bultos, declarado, cp, ciudad, prov):
     return ops[0][0], f'{ops[0][1]}, {ops[0][2]} días'
 
 
+DIMS = {}
 filas = []
+vol = []   # cuadro de volumen / aforo por SKU (--volumen)
 with APP.app.app_context():
     for sku, declarado in PRODUCTOS.items():
         bultos = APP._armar_bultos_cotizador([{'sku': sku, 'cantidad': 1}])
+        DIMS.clear()
+        if '--volumen' in sys.argv:
+            cot_atene(bultos, declarado, DESTINOS[0][0])
+            d = next(iter(DIMS.values()), {})
+            m3 = sum(b['height'] * b['width'] * b['length'] for b in bultos) / 1e6
+            vol.append((sku, len(bultos), sum(b['weight'] for b in bultos) / 1000, m3, d))
+            continue
         kg = sum(b['weight'] for b in bultos) / 1000
         print(f"== {sku} | {len(bultos)} bulto(s), {kg:.1f} kg | declarado {fmt(declarado)}")
         for cp, ciudad, prov in DESTINOS:
@@ -108,6 +118,13 @@ with APP.app.app_context():
             if detalle and costos:
                 print('        Atené costos:', {k: round(v) for k, v in costos.items() if v})
         print()
+
+for sku, nb, kg, m3, d in vol:
+    print(f"{sku:<8} bultos {nb} | real {kg:.1f} kg | volumen {m3:.3f} m³ | Atené: volumen {d.get('total_volume')} m³, "
+          f"real {d.get('real_weight')} kg, aforado {d.get('gauging_weight')} kg, cobrado {d.get('final_weight')} kg, "
+          f"constante {d.get('gauging_constant')} kg/m³")
+    for b in APP._armar_bultos_cotizador([{'sku': sku, 'cantidad': 1}]) if '--detalle' in sys.argv else []:
+        print(f"     - {b['description']}: {b['height']}x{b['width']}x{b['length']} cm, {b['weight'] / 1000:.1f} kg")
 
 ok = [(a, z) for _, _, a, z in filas if a and z]
 if ok:
