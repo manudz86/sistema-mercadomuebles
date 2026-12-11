@@ -162,6 +162,65 @@ def cargar_venta(venta_id, origen='manual', usuario=None, simular=False, permiti
                    f"{'' if b64 else ', sin etiqueta de ML'}"}
 
 
+def es_propia(venta):
+    """Venta de flete propio que NO es de ML (tienda web / manual): la cargamos nosotros con la
+    dirección confirmada en pantalla. Las ME1 de ML las importa Atené sola."""
+    return (venta.get('metodo_envio') == 'Flete Propio'
+            and not (venta.get('numero_venta') or '').startswith('ML-'))
+
+
+def cargar_venta_propia(venta_id, destino, origen='manual', usuario=None, simular=False):
+    """Carga en Atené (servicio A.SERVICIO_PROPIO) una venta de flete propio de la tienda web o
+    manual, con la dirección `destino` ya confirmada (campos de A.CAMPOS_DESTINO). Mismo formato de
+    respuesta que cargar_venta. simular=True: valida y arma el payload sin crear nada."""
+    _, query_one, _, _ = _app()
+
+    def salto(msg, order_id=None):
+        return {'ok': False, 'saltada': True, 'msg': msg, 'order_id': order_id, 'confirmar': False}
+
+    venta = query_one("SELECT id, numero_venta, nombre_cliente, telefono_cliente, email_cliente, "
+                      "metodo_envio, estado_entrega FROM ventas WHERE id=%s", (venta_id,))
+    if not venta:
+        return salto('venta inexistente')
+    if not es_propia(venta):
+        return salto('solo ventas de flete propio de la tienda web o manuales')
+    previa = query_one("SELECT atene_order_id FROM atene_envios WHERE venta_id=%s AND ambiente=%s",
+                       (venta_id, ambiente()))
+    if previa and previa['atene_order_id']:
+        return salto(f"ya estaba cargada en Atené (orden {previa['atene_order_id']})", previa['atene_order_id'])
+    destino = {k: (str(v).strip() if v is not None else '') for k, v in (destino or {}).items()}
+    faltan = [k for k in A.CAMPOS_OBLIGATORIOS if not destino.get(k)]
+    if faltan:
+        return {'ok': False, 'saltada': False, 'order_id': None,
+                'msg': 'falta completar: ' + ', '.join(faltan)}
+
+    base = {'origen': origen, 'usuario': usuario, 'servicio': A.SERVICIO_PROPIO}
+    try:
+        prods = A.bultos_de_venta(venta_id)
+        payload = A.armar_orden_propia(venta, destino, prods, WAREHOUSE, anonimizar=A.es_staging())
+        if simular:
+            return {'ok': True, 'saltada': False, 'order_id': None, 'payload': payload,
+                    'msg': f"SE CARGARÍA como {A.SERVICIO_PROPIO}: "
+                           f"{sum(p['quantity'] for p in prods)} bulto(s)"}
+        r = A.crear_orden(payload)
+        d = r.json() if r.headers.get('content-type', '').startswith('application/json') else {}
+        orden = d.get('data') or {}
+    except Exception as e:
+        if not simular:
+            _guardar(venta, False, **base, error=f'{e}'[:500])
+        return {'ok': False, 'saltada': False, 'msg': f'error armando/enviando: {e}', 'order_id': None}
+    if r.status_code != 200 or not orden.get('id'):
+        err = d.get('message') or d.get('error') or d.get('errors') or r.text[:300]
+        _guardar(venta, False, **base, error=f'{r.status_code} {err}'[:500])
+        return {'ok': False, 'saltada': False, 'msg': f'Atené respondió {r.status_code}: {err}', 'order_id': None}
+    _guardar(venta, True, **base, atene_order_id=orden['id'], bultos=orden.get('total_pieces'),
+             precio=orden.get('total_price'))
+    A.ordenes_cargadas(A.SERVICIO_PROPIO, ttl=0)   # que el botón 🚚 Atené aparezca ya
+    return {'ok': True, 'saltada': False, 'order_id': orden['id'],
+            'msg': f"cargada en Atené ({A.SERVICIO_PROPIO}): orden {orden['id']}, "
+                   f"{orden.get('total_pieces')} bulto(s)"}
+
+
 def candidatas():
     """Flex de ML pendientes en Ventas activas sin orden en Atené (para el script de prueba)."""
     query_db, _, _, _ = _app()

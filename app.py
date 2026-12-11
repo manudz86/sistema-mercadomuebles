@@ -1871,13 +1871,56 @@ def etiqueta_ml(venta_id):
 def _atene_flex_ctx(ventas):
     """Ventas Flex ya cargadas en Atené (FlexSelect) → botón de etiqueta en Ventas activas / Proceso
     de envío. Cache 60 s en atene_api; si Atené no responde devuelve {} y la pantalla sigue igual."""
-    if not any(v.get('metodo_envio') == 'Flex' for v in ventas):
+    hay_flex = any(v.get('metodo_envio') == 'Flex' for v in ventas)
+    hay_propia = any(v.get('metodo_envio') == 'Flete Propio'
+                     and not (v.get('numero_venta') or '').startswith('ML-') for v in ventas)
+    if not (hay_flex or hay_propia):
         return {}
     try:
         import atene_api as _atene
-        return _atene.ordenes_flex_cargadas()
+        d = dict(_atene.ordenes_flex_cargadas()) if hay_flex else {}
+        if hay_propia:   # tienda web / manuales: sale_number = numero_venta (PW-…, MP-…, VENTA-…)
+            d.update(_atene.ordenes_cargadas(_atene.SERVICIO_PROPIO))
+        return d
     except Exception:
         return {}
+
+
+@app.route('/ventas/activas/atene-datos')
+@login_required
+def atene_datos():
+    """Para la ventanita de 🚚 Enviar a Atené: por cada venta (ids=1,2,3) dice si va como Flex o
+    como flete propio (tienda web / manual) y, para estas, la dirección separada en campos (lo que
+    se pudo deducir de direccion_entrega) y los bultos que se van a mandar."""
+    import atene_api as _atene
+    import atene_flex as _atf
+    ids = [int(x) for x in request.args.get('ids', '').split(',') if x.strip().isdigit()][:100]
+    out = []
+    for vid in ids:
+        v = query_one("SELECT id, numero_venta, nombre_cliente, metodo_envio, direccion_entrega, "
+                      "provincia_cliente, zona_envio, telefono_cliente FROM ventas WHERE id = %s", (vid,))
+        if not v:
+            continue
+        fila = {'id': v['id'], 'numero_venta': v['numero_venta'], 'nombre': v['nombre_cliente'] or '',
+                'direccion': v['direccion_entrega'] or ''}
+        if v['metodo_envio'] == 'Flex' and (v['numero_venta'] or '').startswith('ML-'):
+            fila['tipo'] = 'flex'
+        elif _atf.es_propia(v):
+            fila['tipo'] = 'propia'
+            fila['destino'] = _atene.parsear_direccion(v['direccion_entrega'], v['provincia_cliente'],
+                                                       v['zona_envio'])
+            fila['telefono'] = v['telefono_cliente'] or ''
+            try:
+                fila['bultos'] = [f"{p['quantity']}× {p['name']}" for p in _atene.bultos_de_venta(vid)]
+            except Exception as e:
+                fila['bultos'], fila['error'] = [], f'bultos: {e}'
+        else:
+            fila['tipo'] = 'no'
+            fila['motivo'] = ('Flete propio de ML (ME1): Atené la va a importar sola'
+                              if v['metodo_envio'] == 'Flete Propio' else f"envío {v['metodo_envio'] or '—'}")
+        out.append(fila)
+    return jsonify(ventas=out, campos=list(_atene.CAMPOS_DESTINO),
+                   obligatorios=list(_atene.CAMPOS_OBLIGATORIOS))
 
 
 @app.route('/ventas/activas/<int:venta_id>/enviar-atene', methods=['POST'])
@@ -1908,8 +1951,13 @@ def enviar_atene(venta_id):
     if not hay_stock:
         return jsonify(ok=False, msg=f'{nv}: sin stock — ' + '; '.join(str(e) for e in errores))
     try:
-        r = _atf.cargar_venta(venta_id, origen='manual', usuario=current_user.username,
-                              permitir_otro_dia=request.form.get('forzar') == '1')
+        if _atf.es_propia(venta):   # tienda web / manual: con la dirección confirmada en la ventanita
+            import atene_api as _atene
+            destino = {k: request.form.get(k, '') for k in _atene.CAMPOS_DESTINO + ('phone', 'detail')}
+            r = _atf.cargar_venta_propia(venta_id, destino, origen='manual', usuario=current_user.username)
+        else:
+            r = _atf.cargar_venta(venta_id, origen='manual', usuario=current_user.username,
+                                  permitir_otro_dia=request.form.get('forzar') == '1')
     except Exception as e:
         print(f'[atene] enviar venta {venta_id}: {e!r}')
         return jsonify(ok=False, msg=f'{nv}: error con Atené: {e}')
@@ -1939,7 +1987,8 @@ def etiqueta_atene(venta_id):
         return redirect(volver)
     sn = _atene.sale_number_ml(venta['numero_venta'])
     try:
-        orden = _atene.ordenes_flex_cargadas(ttl=0).get(sn)
+        orden = (_atene.ordenes_flex_cargadas(ttl=0).get(sn)
+                 or _atene.ordenes_cargadas(_atene.SERVICIO_PROPIO, ttl=0).get(sn))
         if not orden:
             flash(f'La venta {sn} no está cargada en Atené (o está cancelada)', 'error')
             return redirect(volver)

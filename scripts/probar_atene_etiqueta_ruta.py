@@ -47,5 +47,5 @@ for pant in ('/ventas/activas', '/ventas/proceso'):
     print(f'{pant} →', r.status_code, '| botones Atené:', html.count('🚚 Atené'),
           '| badges ya retiradas:', html.count('(ya retirada, sin etiqueta)'),
           '| botones Enviar a Atené (por venta):', html.count("enviarAtene(['"),
-          '| botón masivo:', 'Cargar en Atené las Flex seleccionadas' in html,
+          '| botón masivo:', 'Cargar en Atené las Flex' in html,
           '| link de esta venta:', f'/ventas/activas/{vid}/etiqueta-atene' in html)

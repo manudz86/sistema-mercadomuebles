@@ -187,6 +187,99 @@ def armar_orden_flex(venta, shipment, productos, warehouse_id, servicio='flex_se
     }
 
 
+# ------------------------------------------------- ventas propias (tienda web / manuales)
+SERVICIO_PROPIO = 'prime'          # flete propio no-ML; a confirmar con Atené
+CAMPOS_DESTINO = ('street', 'number', 'floor', 'city', 'province', 'zip')
+CAMPOS_OBLIGATORIOS = ('street', 'number', 'city', 'province', 'zip')
+_CABA = 'Ciudad Autónoma de Buenos Aires'
+
+
+def _norm_provincia(p):
+    s = (p or '').strip()
+    if s.upper().replace('.', '') in ('CAPITAL FEDERAL', 'CABA', 'CAPITAL', 'CIUDAD DE BUENOS AIRES',
+                                      'CIUDAD AUTONOMA DE BUENOS AIRES', _CABA.upper()):
+        return _CABA
+    if s.upper() in ('BUENOS AIRES', 'BS AS', 'BSAS', 'PROVINCIA DE BUENOS AIRES', 'GBA'):
+        return 'Buenos Aires'
+    return s
+
+
+def parsear_direccion(texto, provincia=None, zona=None):
+    """Separa direccion_entrega en los campos de Atené. La tienda la guarda como
+    "calle altura [piso/dto], localidad, provincia CP 1234"; las manuales son texto libre
+    ("Bayona 446, Budge"). Devuelve lo que pueda deducir: lo que falte queda '' y se completa a mano.
+    Provincia: la del texto; si no, la zona_envio de las manuales (Capital → CABA, resto → Bs As);
+    si no, provincia_cliente."""
+    if zona:
+        provincia = _CABA if zona.strip().upper() in ('CAPITAL', 'CABA') else 'Buenos Aires'
+    import re
+    d = dict.fromkeys(CAMPOS_DESTINO, '')
+    partes = [p.strip() for p in (texto or '').split(',') if p.strip()]
+    if not partes:
+        d['province'] = _norm_provincia(provincia)
+        return d
+    m = re.match(r'^(.*?)\s*\bCP\s*:?\s*([A-Za-z]?\d{4}[A-Za-z]{0,3})\s*$', partes[-1], re.I)
+    if m:
+        d['zip'] = m.group(2).upper()
+        if m.group(1):
+            partes[-1] = m.group(1)
+        else:
+            partes.pop()
+    if len(partes) >= 3:
+        d['province'], d['city'] = partes[-1], partes[-2]
+        calle = ', '.join(partes[:-2])
+    elif len(partes) == 2:
+        d['city'] = partes[1]
+        calle = partes[0]
+    else:
+        calle = partes[0]
+    m = re.match(r'^(.+?)\s+(\d{1,6})\b\s*(.*)$', calle)
+    if m:
+        d['street'], d['number'], d['floor'] = m.group(1), m.group(2), m.group(3)
+    else:
+        d['street'] = calle
+    if d['city'] and _norm_provincia(d['city']) in (_CABA, 'Buenos Aires'):   # "…, Capital Federal CP …"
+        d['province'] = d['province'] or d['city']
+        d['city'] = ''
+    d['province'] = _norm_provincia(d['province'] or provincia)
+    if d['province'] == _CABA and not d['city']:
+        d['city'] = 'CABA'
+    return {k: v.strip()[:100] for k, v in d.items()}
+
+
+def armar_orden_propia(venta, destino, productos, warehouse_id, servicio=SERVICIO_PROPIO,
+                       anonimizar=False):
+    """Orden de una venta propia (tienda web / manual): dirección confirmada por el usuario
+    (destino = campos de CAMPOS_DESTINO + between_streets/detail opcionales), etiqueta de Atené."""
+    tel = ''.join(ch for ch in (destino.get('phone') or venta.get('telefono_cliente') or '') if ch.isdigit())
+    dest = {
+        'name': (venta.get('nombre_cliente') or '')[:100],
+        'email': venta.get('email_cliente') or 'sin-email@mercadomuebles.com.ar',
+        'street': destino['street'], 'number': destino['number'],
+        'city': destino['city'], 'locality': destino['city'],
+        'province': destino['province'], 'zip': destino['zip'],
+    }
+    if destino.get('floor'):
+        dest['floor'] = destino['floor'][:20]
+    if destino.get('between_streets'):
+        dest['between_streets'] = destino['between_streets'][:100]
+    if tel:
+        dest['phone'] = tel[-10:]
+    if anonimizar:
+        dest.update(name='PRUEBA Cannon', email='prueba@mercadomuebles.com.ar', phone='1100000000')
+    detalle = [f"Venta {venta['numero_venta']}"]
+    if destino.get('detail'):
+        detalle.append(destino['detail'])
+    return {
+        'order': {'warehouse_id': int(warehouse_id), 'sale_number': venta['numero_venta'],
+                  'packing_all_together': False, 'destination_type': 'residencial',
+                  'detail': ' | '.join(detalle)[:150]},
+        'shipment': {'shipping_method': 'normal', 'delivery_service': servicio, 'is_pre_agreed': False},
+        'destination': dest,
+        'products': productos,
+    }
+
+
 # ---------------------------------------------------------------- operaciones
 def crear_orden(payload):
     return req('POST', '/clients/v1/orders', escritura=True, json=payload)
@@ -224,20 +317,26 @@ def corregir_productos(sale_number, productos, packing_all_together=False):
 
 
 _cache_flex = {'t': 0, 'd': {}}
+_caches_servicio = {'flex_select': _cache_flex}
 
 
 def ordenes_flex_cargadas(dias=20, ttl=60):
-    """{sale_number: {'id', 'status', 'stage'}} de las órdenes flex_select no canceladas de los últimos
+    return ordenes_cargadas('flex_select', dias, ttl)
+
+
+def ordenes_cargadas(servicio='flex_select', dias=20, ttl=60):
+    """{sale_number: {'id', 'status', 'stage'}} de las órdenes no canceladas del servicio en los últimos
     `dias`. Cache en memoria `ttl` s. Ante cualquier error devuelve lo último que tenga (o {}): nunca
     debe romper la pantalla que lo usa."""
-    if time.time() - _cache_flex['t'] < ttl:
-        return _cache_flex['d']
+    _cache = _caches_servicio.setdefault(servicio, {'t': 0, 'd': {}})
+    if time.time() - _cache['t'] < ttl:
+        return _cache['d']
     try:
         desde = time.strftime('%Y-%m-%d', time.localtime(time.time() - dias * 86400))
         d, page = {}, 1
         while page <= 10:
             r = req('GET', '/clients/v1/orders', params={
-                'by_delivery_service': 'flex_select', 'created_at_greater_than': desde,
+                'by_delivery_service': servicio, 'created_at_greater_than': desde,
                 'per_page': 100, 'page': page})
             r.raise_for_status()
             j = r.json()
@@ -253,10 +352,10 @@ def ordenes_flex_cargadas(dias=20, ttl=60):
                     or not (j.get('meta') or {}).get('next_page'):
                 break
             page += 1
-        _cache_flex.update(t=time.time(), d=d)
+        _cache.update(t=time.time(), d=d)
     except Exception:
-        _cache_flex['t'] = time.time() - ttl + 15   # reintentar en 15 s, sin martillar
-    return _cache_flex['d']
+        _cache['t'] = time.time() - ttl + 15   # reintentar en 15 s, sin martillar
+    return _cache['d']
 
 
 def solo_paginas_atene(pdf_bytes):

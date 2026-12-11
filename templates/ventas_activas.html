@@ -404,7 +404,7 @@
                     <i class="bi bi-arrow-right-circle"></i> Pasar a Proceso
                 </button>
                 {% if atene_cargar %}
-                <button type="button" class="btn btn-warning" title="Cargar en Atené las Flex seleccionadas y pasarlas a Proceso de envío"
+                <button type="button" class="btn btn-warning" title="Cargar en Atené las Flex y flete propio (web/manual) seleccionadas y pasarlas a Proceso de envío"
                         onclick="enviarAtene(Array.from(document.querySelectorAll('.venta-checkbox-desktop:checked')).map(cb => cb.value), this)">
                     🚚 Enviar a Atené
                 </button>
@@ -664,6 +664,31 @@
                                         title="Cargar en Atené y pasar a Proceso de envío">🚚 Enviar a Atené</button>
                             {% endif %}
                         </div>
+                        {% endif %}
+
+                        {# Flete propio de la tienda web / manual: se carga en Atené (prime) con la dirección confirmada #}
+                        {% if venta.metodo_envio == 'Flete Propio' and not (venta.numero_venta or '').startswith('ML-') %}
+                        {% set _atp = (atene_flex or {}).get(venta.numero_venta) %}
+                        {% if _atp or atene_cargar %}
+                        <br>
+                        <div class="d-flex gap-1 mt-1">
+                            {% if _atp and _atp.stage == 'initiated' %}
+                                <a href="{{ url_for('etiqueta_atene', venta_id=venta.id) }}"
+                                   class="btn btn-sm btn-outline-warning py-0 px-1" style="font-size:0.72rem;"
+                                   title="Etiquetas de Atené ZPL para la Zebra (una por bulto) — orden {{ _atp.id }}">🚚 Atené</a>
+                                <a href="{{ url_for('etiqueta_atene', venta_id=venta.id, formato='pdf') }}"
+                                   class="btn btn-sm btn-outline-secondary py-0 px-1" style="font-size:0.72rem;"
+                                   title="Etiquetas de Atené en PDF">pdf</a>
+                            {% elif _atp %}
+                                <span class="badge bg-light text-secondary border" style="font-size:0.68rem;"
+                                      title="Orden Atené {{ _atp.id }}: {{ _atp.status }} (ya retirada, sin etiqueta)">🚚 {{ _atp.status }}</span>
+                            {% else %}
+                                <button type="button" class="btn btn-sm btn-outline-warning py-0 px-1" style="font-size:0.72rem;"
+                                        onclick="enviarAtene(['{{ venta.id }}'], this)"
+                                        title="Cargar en Atené (revisando la dirección) y pasar a Proceso de envío">🚚 Enviar a Atené</button>
+                            {% endif %}
+                        </div>
+                        {% endif %}
                         {% endif %}
                         
                         <!-- DIRECCIÓN CON BOTONES - SOLO PARA FLETE PROPIO Y FLEX -->
@@ -935,7 +960,7 @@
                 <button class="btn btn-sm btn-primary"
                         onclick="confirmarAccion('{{ venta.id }}', 'proceso', '{{ venta.numero_venta }}')">
                     <i class="bi bi-arrow-right-circle"></i> Proceso</button>
-                {% if atene_cargar and venta.metodo_envio == 'Flex' and not (atene_flex or {}).get(venta.numero_venta|replace('ML-', '')) %}
+                {% if atene_cargar and (venta.metodo_envio == 'Flex' or (venta.metodo_envio == 'Flete Propio' and not (venta.numero_venta or '').startswith('ML-'))) and not (atene_flex or {}).get(venta.numero_venta|replace('ML-', '')) %}
                 <button type="button" class="btn btn-sm btn-outline-warning"
                         onclick="enviarAtene(['{{ venta.id }}'], this)"
                         title="Cargar en Atené y pasar a Proceso de envío">🚚 Enviar a Atené</button>
@@ -957,6 +982,23 @@
     <i class="bi bi-info-circle"></i> No hay ventas activas que coincidan con los filtros.
 </div>
 {% endif %}
+
+<!-- Modal 🚚 Enviar a Atené (flete propio web/manual: revisar dirección) -->
+<div class="modal fade" id="modalAtene" tabindex="-1">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header py-2">
+                <h5 class="modal-title">🚚 Enviar a Atené</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body" id="atBody"></div>
+            <div class="modal-footer py-2">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="button" class="btn btn-warning" id="atBtnEnviar" onclick="confirmarAtene()">🚚 Enviar a Atené</button>
+            </div>
+        </div>
+    </div>
+</div>
 
 <!-- Modal de Confirmación -->
 <div class="modal fade" id="modalConfirmacion" tabindex="-1">
@@ -1257,9 +1299,10 @@ function limpiarSeleccion() {
 
 // 🚚 Enviar a Atené: carga cada venta en Atené y, si la aceptó, la pasa a Proceso de envío.
 // Si la entrega prometida por ML no es hoy, pregunta antes de enviarla igual.
-async function _postAtene(id, forzar) {
+async function _postAtene(id, forzar, destino) {
     const fd = new FormData();
     if (forzar) fd.append('forzar', '1');
+    for (const [k, v] of Object.entries(destino || {})) fd.append(k, v);
     try {
         const res = await fetch('/ventas/activas/' + id + '/enviar-atene', { method: 'POST', body: fd });
         return await res.json();
@@ -1268,12 +1311,100 @@ async function _postAtene(id, forzar) {
     }
 }
 
+// Flete propio (tienda web / manual): antes de enviar se abre una ventanita con la dirección
+// separada en campos (lo que el sistema pudo deducir) para revisar/completar lo marcado en rojo.
+function _escAt(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+const _AT_CAMPOS = [['street','Calle','col-8 col-md-3'], ['number','Altura','col-4 col-md-1'],
+                    ['floor','Piso/Dto','col-4 col-md-1'], ['city','Localidad','col-8 col-md-3'],
+                    ['province','Provincia','col-8 col-md-3'], ['zip','CP','col-4 col-md-1']];
+let _atEstado = null;
+
 async function enviarAtene(ids, boton) {
     if (!ids || ids.length === 0) { alert('Seleccioná al menos una venta'); return; }
-    if (!confirm(`¿Enviar ${ids.length} venta(s) a Atené y pasarlas a Proceso de Envío?\n\n⚠️ Se descontará el stock.`)) return;
+    let datos;
+    try {
+        const res = await fetch('/ventas/activas/atene-datos?ids=' + ids.join(','));
+        datos = await res.json();
+    } catch (e) { alert('No se pudieron leer las ventas: ' + e); return; }
+    const vs = datos.ventas || [];
+    const propias = vs.filter(v => v.tipo === 'propia');
+    const otras = vs.filter(v => v.tipo === 'no');
+    const enviables = vs.filter(v => v.tipo !== 'no');
+    if (!enviables.length) {
+        alert('Ninguna de las seleccionadas se carga desde acá en Atené:\n\n' +
+              otras.map(v => v.numero_venta + ': ' + v.motivo).join('\n'));
+        return;
+    }
+    _atEstado = { enviables, boton, obligatorios: datos.obligatorios || [] };
+    if (!propias.length) {   // solo Flex: como siempre
+        let msg = `¿Enviar ${enviables.length} venta(s) a Atené y pasarlas a Proceso de Envío?\n\n⚠️ Se descontará el stock.`;
+        if (otras.length) msg += '\n\nNo se envían (' + otras.length + '): ' + otras.map(v => v.numero_venta).join(', ');
+        if (!confirm(msg)) return;
+        return _procesarAtene({});
+    }
+    const nFlex = enviables.length - propias.length;
+    let h = `<div class="alert alert-warning py-2 small mb-2">Se cargan en Atené y pasan a <b>Proceso de envío</b> (se descuenta el stock).
+             Revisá la dirección de las de flete propio: lo marcado en rojo hay que completarlo.</div>`;
+    if (nFlex) h += `<div class="small text-muted mb-2">+ ${nFlex} venta(s) Flex: se cargan como siempre, con la etiqueta de ML.</div>`;
+    if (otras.length) h += `<div class="small text-danger mb-2">No se envían: ${otras.map(v => _escAt(v.numero_venta + ' (' + v.motivo + ')')).join(', ')}</div>`;
+    for (const v of propias) {
+        const d = v.destino || {};
+        h += `<div class="border rounded p-2 mb-2" data-at-venta="${v.id}">
+                <div class="d-flex flex-wrap justify-content-between gap-1 small">
+                  <span><b>${_escAt(v.numero_venta)}</b> · ${_escAt(v.nombre)}</span>
+                  <span class="text-muted">${_escAt((v.bultos || []).join(' + '))}</span>
+                </div>
+                <div class="small text-muted fst-italic mb-1">${_escAt(v.direccion || 'sin dirección cargada')}</div>
+                ${v.error ? `<div class="small text-danger">${_escAt(v.error)}</div>` : ''}
+                <div class="row g-1">`;
+        for (const [k, label, cls] of _AT_CAMPOS) {
+            const oblig = _atEstado.obligatorios.includes(k);
+            const val = d[k] || '';
+            h += `<div class="${cls}"><input class="form-control form-control-sm${oblig && !val ? ' is-invalid' : ''}"
+                    data-campo="${k}" data-oblig="${oblig ? 1 : 0}" placeholder="${label}" title="${label}"
+                    value="${_escAt(val)}" ${k === 'province' ? 'list="atProvincias"' : ''}
+                    oninput="this.classList.toggle('is-invalid', this.dataset.oblig === '1' && !this.value.trim())"></div>`;
+        }
+        h += `<div class="col-12"><input class="form-control form-control-sm" data-campo="detail" maxlength="120"
+                placeholder="Aclaración para Atené (opcional: entre calles, horario, timbre…)"></div></div></div>`;
+    }
+    h += `<datalist id="atProvincias"><option value="Ciudad Autónoma de Buenos Aires"><option value="Buenos Aires"></datalist>`;
+    document.getElementById('atBody').innerHTML = h;
+    document.getElementById('atBtnEnviar').textContent = `🚚 Enviar ${enviables.length} a Atené`;
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalAtene')).show();
+}
+
+function confirmarAtene() {
+    const destinos = {};
+    let primeroMal = null;
+    document.querySelectorAll('#atBody [data-at-venta]').forEach(card => {
+        const d = {};
+        card.querySelectorAll('[data-campo]').forEach(inp => {
+            d[inp.dataset.campo] = inp.value.trim();
+            const mal = inp.dataset.oblig === '1' && !inp.value.trim();
+            inp.classList.toggle('is-invalid', mal);
+            if (mal && !primeroMal) primeroMal = inp;
+        });
+        destinos[card.dataset.atVenta] = d;
+    });
+    if (primeroMal) { primeroMal.focus(); alert('Completá los campos marcados en rojo'); return; }
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('modalAtene')).hide();
+    _procesarAtene(destinos);
+}
+
+async function _procesarAtene(destinos) {
+    const { enviables, boton } = _atEstado;
     if (boton) { boton.disabled = true; boton.dataset.txt = boton.innerHTML; boton.innerHTML = '⏳ Enviando…'; }
     const problemas = [];
-    for (const id of ids) {
+    for (const v of enviables) {
+        const id = String(v.id);
+        if (v.tipo === 'propia') {
+            const r = await _postAtene(id, false, destinos[id] || {});
+            if (!r.ok) problemas.push(r.msg);
+            continue;
+        }
         let r = await _postAtene(id, false);
         if (r.confirmar) {
             if (confirm(r.msg + '\n\nAtené no maneja fechas: podría retirarla y entregarla antes.\n¿Enviar igual?')) {
