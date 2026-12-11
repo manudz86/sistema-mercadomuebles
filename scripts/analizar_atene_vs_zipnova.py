@@ -20,6 +20,7 @@ PRODUCTOS = {'CEX140': 450820, 'SEXP140': 830419, 'SREP160': 1059482, 'SEXP200':
 DESTINOS = [('8300', 'Neuquén', 'Neuquén'), ('9000', 'Comodoro Rivadavia', 'Chubut'),
             ('5000', 'Córdoba', 'Córdoba'), ('4000', 'San Miguel de Tucumán', 'Tucumán')]
 SERVICIO = 'smart'
+IVA_ATENE = 1.21   # Atené cotiza sin IVA (confirmado); Zipnova ya viene con IVA (price_incl_tax)
 ORIGEN_CP = '1407'
 
 env = dotenv_values('/home/cannon/app/config/.env')
@@ -58,7 +59,7 @@ def cot_atene(bultos, declarado, cp):
                 return None, (s.get('error') or 'sin tarifa')[:120], None
             res = s['result']
             DIMS[cp] = res.get('dimensions') or {}
-            return (float(res['costs']['total_price']), res['shipment'].get('delivery_date_text_tag', ''),
+            return (float(res['costs']['total_price']) * IVA_ATENE, res['shipment'].get('delivery_date_text_tag', ''),
                     res['costs'])
     return None, f'no ofrece {SERVICIO}', None
 
