@@ -1881,8 +1881,9 @@ def _atene_flex_ctx(ventas):
     try:
         import atene_api as _atene
         d = dict(_atene.ordenes_flex_cargadas()) if hay_flex else {}
-        if hay_propia:   # tienda web / manuales: sale_number = numero_venta (PW-…, MP-…, VENTA-…)
-            d.update(_atene.ordenes_cargadas(_atene.SERVICIO_PROPIO))
+        if hay_propia or me1_ids:   # web / manuales / ML a acordar: sale_number = numero_venta (PW-…, ML-…)
+            for sn, o in _atene.ordenes_cargadas(_atene.SERVICIO_PROPIO).items():
+                d[sn[3:] if sn.startswith('ML-') else sn] = o   # misma clave que el template
         if me1_ids:      # ME1: solo las que marcamos nosotros (sale_number = ID de envío de ML)
             import atene_flex as _atf
             marcadas = _atf.me1_marcadas(me1_ids)
@@ -1916,9 +1917,9 @@ def atene_datos():
                 'direccion': v['direccion_entrega'] or ''}
         if v['metodo_envio'] == 'Flex' and (v['numero_venta'] or '').startswith('ML-'):
             fila['tipo'] = 'flex'
-        elif _atf.es_me1(v):
+        elif _atf.es_me1(v) and not _atf.ml_sin_envio(v):
             fila['tipo'] = 'me1'
-        elif _atf.es_propia(v):
+        elif _atf.es_propia(v) or _atf.es_me1(v):   # web / manual / ML a acordar: con dirección
             fila['tipo'] = 'propia'
             fila['destino'] = _atene.parsear_direccion(v['direccion_entrega'], v['provincia_cliente'],
                                                        v['zona_envio'])
@@ -1963,7 +1964,7 @@ def enviar_atene(venta_id):
     if not hay_stock:
         return jsonify(ok=False, msg=f'{nv}: sin stock — ' + '; '.join(str(e) for e in errores))
     try:
-        if _atf.es_propia(venta):   # tienda web / manual: con la dirección confirmada en la ventanita
+        if _atf.es_propia(venta) or _atf.ml_sin_envio(venta):   # web / manual / ML a acordar: con la dirección de la ventanita
             import atene_api as _atene
             destino = {k: request.form.get(k, '') for k in _atene.CAMPOS_DESTINO + ('phone', 'detail')}
             r = _atf.cargar_venta_propia(venta_id, destino, origen='manual', usuario=current_user.username)
@@ -2007,7 +2008,7 @@ def etiqueta_atene(venta_id):
             orden = _atene.ordenes_cargadas(_atene.SERVICIO_ME1, ttl=0).get(sn_me1)
         else:
             orden = (_atene.ordenes_flex_cargadas(ttl=0).get(sn)
-                     or _atene.ordenes_cargadas(_atene.SERVICIO_PROPIO, ttl=0).get(sn))
+                     or _atene.ordenes_cargadas(_atene.SERVICIO_PROPIO, ttl=0).get(venta['numero_venta']))
         if not orden:
             flash(f'La venta {sn} no está cargada en Atené (o está cancelada)', 'error')
             return redirect(volver)

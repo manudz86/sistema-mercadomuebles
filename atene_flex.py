@@ -179,11 +179,14 @@ def cargar_venta_propia(venta_id, destino, origen='manual', usuario=None, simula
         return {'ok': False, 'saltada': True, 'msg': msg, 'order_id': order_id, 'confirmar': False}
 
     venta = query_one("SELECT id, numero_venta, nombre_cliente, telefono_cliente, email_cliente, "
-                      "metodo_envio, estado_entrega FROM ventas WHERE id=%s", (venta_id,))
+                      "metodo_envio, estado_entrega, COALESCE(cancelada_en_ml,0) AS cancelada_en_ml "
+                      "FROM ventas WHERE id=%s", (venta_id,))
     if not venta:
         return salto('venta inexistente')
-    if not es_propia(venta):
-        return salto('solo ventas de flete propio de la tienda web o manuales')
+    if not (es_propia(venta) or ml_sin_envio(venta)):
+        return salto('solo ventas de flete propio de la tienda web, manuales o de ML a acordar')
+    if venta['cancelada_en_ml']:
+        return salto('cancelada en ML')
     previa = query_one("SELECT atene_order_id FROM atene_envios WHERE venta_id=%s AND ambiente=%s",
                        (venta_id, ambiente()))
     if previa and previa['atene_order_id']:
@@ -226,6 +229,21 @@ def es_me1(venta):
     productos con nuestros bultos y así la marcamos para operar. Las de Zippin NUNCA (método Zippin)."""
     return (venta.get('metodo_envio') == 'Flete Propio'
             and (venta.get('numero_venta') or '').startswith('ML-'))
+
+
+def ml_sin_envio(venta):
+    """True si es una venta de ML de flete propio SIN envío de ML (entrega a acordar, editada a
+    Flete Propio en el sistema): Atené no la importa, se carga como las de la tienda web (prime,
+    con la dirección confirmada). Ante cualquier error de ML devuelve False (se trata como ME1)."""
+    if not es_me1(venta):
+        return False
+    _, _, _, cargar_ml_token = _app()
+    try:
+        r = requests.get(f"{ML}/orders/{venta['numero_venta'][3:]}", timeout=20,
+                         headers={'Authorization': f'Bearer {cargar_ml_token()}'})
+        return r.status_code == 200 and not (r.json().get('shipping') or {}).get('id')
+    except Exception:
+        return False
 
 
 def orden_me1(sale_number):
