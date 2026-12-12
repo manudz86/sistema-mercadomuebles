@@ -1888,7 +1888,7 @@ def _atene_flex_ctx(ventas):
             import atene_flex as _atf
             marcadas = _atf.me1_marcadas(me1_ids)
             if marcadas:
-                o_me1 = _atene.ordenes_cargadas(_atene.SERVICIO_ME1)
+                o_me1 = _atene.ordenes_cargadas(_atene.servicio_me1_atene())
                 for v in ventas:
                     o = o_me1.get(marcadas.get(v['id']))
                     if o:   # misma clave que usa el template: número de venta sin 'ML-'
@@ -2005,7 +2005,7 @@ def etiqueta_atene(venta_id):
         import atene_flex as _atf
         sn_me1 = _atf.me1_marcadas([venta_id]).get(venta_id)   # ME1: sale_number = ID de envío
         if sn_me1:
-            orden = _atene.ordenes_cargadas(_atene.SERVICIO_ME1, ttl=0).get(sn_me1)
+            orden = _atene.ordenes_cargadas(_atene.servicio_me1_atene(), ttl=0).get(sn_me1)
         else:
             orden = (_atene.ordenes_flex_cargadas(ttl=0).get(sn)
                      or _atene.ordenes_cargadas(_atene.SERVICIO_PROPIO, ttl=0).get(venta['numero_venta']))

@@ -189,7 +189,19 @@ def armar_orden_flex(venta, shipment, productos, warehouse_id, servicio='flex_se
 
 # ------------------------------------------------- ventas propias (tienda web / manuales)
 SERVICIO_PROPIO = 'prime'          # flete propio no-ML; a confirmar con Atené
-SERVICIO_ME1 = 'me1'               # flete propio de ML: Atené la importa sola (sale_number = ID de envío)
+SERVICIO_ME1 = 'me1'               # flete propio de ML: Atené la importa sola (sale_number = ID de envío).
+                                   # Es nuestra marca en atene_envios.servicio; en Atené el servicio es otro:
+
+
+def servicio_me1_atene():
+    """Servicio con el que Atené guarda las ME1 que importa de ML: 'me1' en staging (cargadas a mano),
+    'prime' en producción (así las importa la integración con ML)."""
+    return SERVICIO_ME1 if es_staging() else SERVICIO_PROPIO
+
+
+def warehouse_id():
+    """Depósito de origen en Atené: 396 en staging, 406 'Depo Bahia' (Emilio Lamarca 1870) en producción."""
+    return 396 if es_staging() else 406
 CAMPOS_DESTINO = ('street', 'number', 'floor', 'city', 'province', 'zip')
 CAMPOS_OBLIGATORIOS = ('street', 'number', 'city', 'province', 'zip')
 _CABA = 'Ciudad Autónoma de Buenos Aires'

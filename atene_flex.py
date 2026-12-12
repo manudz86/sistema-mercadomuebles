@@ -26,7 +26,6 @@ import atene_api as A
 
 TZ_AR = timezone(timedelta(hours=-3))
 ML = 'https://api.mercadolibre.com'
-WAREHOUSE = 396
 ESTADOS_FINALES = {'delivered', 'cancelled', 'not_delivered'}
 
 
@@ -142,7 +141,7 @@ def cargar_venta(venta_id, origen='manual', usuario=None, simular=False, permiti
             'estado_ml': sh.get('status'), 'con_etiqueta_ml': 1 if b64 else 0}
     try:
         prods = A.bultos_de_venta(venta_id)
-        payload = A.armar_orden_flex(venta, sh, prods, WAREHOUSE, anonimizar=A.es_staging(),
+        payload = A.armar_orden_flex(venta, sh, prods, A.warehouse_id(), anonimizar=A.es_staging(),
                                      etiqueta_b64=b64)
         r = A.crear_orden(payload)
         d = r.json() if r.headers.get('content-type', '').startswith('application/json') else {}
@@ -200,7 +199,7 @@ def cargar_venta_propia(venta_id, destino, origen='manual', usuario=None, simula
     base = {'origen': origen, 'usuario': usuario, 'servicio': A.SERVICIO_PROPIO}
     try:
         prods = A.bultos_de_venta(venta_id)
-        payload = A.armar_orden_propia(venta, destino, prods, WAREHOUSE, anonimizar=A.es_staging())
+        payload = A.armar_orden_propia(venta, destino, prods, A.warehouse_id(), anonimizar=A.es_staging())
         if simular:
             return {'ok': True, 'saltada': False, 'order_id': None, 'payload': payload,
                     'msg': f"SE CARGARÍA como {A.SERVICIO_PROPIO}: "
@@ -251,7 +250,7 @@ def orden_me1(sale_number):
     r = A.buscar_por_venta(sale_number)
     r.raise_for_status()
     fil = [o for o in (r.json().get('data') or []) if str(o.get('sale_number')) == str(sale_number)
-           and o.get('delivery_service') == A.SERVICIO_ME1
+           and o.get('delivery_service') == A.servicio_me1_atene()
            and ((o.get('status') or {}).get('status') if isinstance(o.get('status'), dict)
                 else o.get('status')) not in ('canceled', 'cancelled')]
     return max(fil, key=lambda o: o['id']) if fil else None
@@ -326,7 +325,7 @@ def cargar_venta_me1(venta_id, origen='manual', usuario=None, simular=False, env
         return {'ok': False, 'saltada': False, 'msg': f'Atené respondió {r.status_code}: {err}', 'order_id': None}
     _guardar(venta, True, **base, atene_order_id=nueva['id'], bultos=nueva.get('total_pieces'),
              precio=nueva.get('total_price'))
-    A.ordenes_cargadas(A.SERVICIO_ME1, ttl=0)   # que el botón 🚚 Atené aparezca ya
+    A.ordenes_cargadas(A.servicio_me1_atene(), ttl=0)   # que el botón 🚚 Atené aparezca ya
     return {'ok': True, 'saltada': False, 'order_id': nueva['id'],
             'msg': f"ME1 marcada en Atené: orden {nueva['id']}, {nueva.get('total_pieces')} bulto(s)"}
 
