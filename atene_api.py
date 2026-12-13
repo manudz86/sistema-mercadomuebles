@@ -27,7 +27,13 @@ ESTADOS_ML_OK = {'to_be_agreed', 'pending', 'handling', 'ready_to_ship', 'shippe
 
 
 def _env():
-    return dotenv_values(ENV_PATH)
+    """config/.env. Con ATENE_USAR_PROD=1 el sistema trabaja contra Atené producción: base/usuario/
+    clave salen de ATENE_PROD_* (las ATENE_* de staging quedan guardadas para volver)."""
+    e = dict(dotenv_values(ENV_PATH))
+    if e.get('ATENE_USAR_PROD') == '1':
+        for k in ('BASE_URL', 'EMAIL', 'PASSWORD'):
+            e[f'ATENE_{k}'] = e.get(f'ATENE_PROD_{k}')
+    return e
 
 
 def base_url():
@@ -39,6 +45,8 @@ def es_staging():
 
 
 def _token(forzar=False):
+    if _tok.get('base') != base_url():   # cambió de ambiente: el token del otro no sirve
+        _tok.update(v=None, exp=0, refresh=None, base=base_url())
     if not forzar and _tok['v'] and time.time() < _tok['exp']:
         return _tok['v']
     r = None
