@@ -267,7 +267,7 @@ def cargar_venta_me1(venta_id, origen='manual', usuario=None, simular=False, env
     def salto(msg, order_id=None):
         return {'ok': False, 'saltada': True, 'msg': msg, 'order_id': order_id, 'confirmar': False}
 
-    venta = query_one("SELECT id, numero_venta, metodo_envio, estado_entrega, "
+    venta = query_one("SELECT id, numero_venta, metodo_envio, estado_entrega, ml_despachado_at, "
                       "COALESCE(cancelada_en_ml,0) AS cancelada_en_ml FROM ventas WHERE id=%s", (venta_id,))
     if not venta:
         return salto('venta inexistente')
@@ -293,7 +293,11 @@ def cargar_venta_me1(venta_id, origen='manual', usuario=None, simular=False, env
     sh = requests.get(f'{ML}/shipments/{sid}', headers=H, timeout=20).json()
     if sh.get('mode') != 'me1':
         return salto(f"el envío de ML no es ME1 ({sh.get('mode')}/{sh.get('logistic_type')})")
-    if sh.get('status') in ('shipped', 'delivered', 'not_delivered', 'cancelled'):
+    # "shipped" sin substatus puesto por nuestro aviso (al imprimir el papel azul) con la venta todavía
+    # pendiente: no salió, se puede mandar igual a Atené
+    nuestro_aviso = (sh.get('status') == 'shipped' and not sh.get('substatus')
+                     and venta['ml_despachado_at'] and venta['estado_entrega'] == 'pendiente')
+    if sh.get('status') in ('shipped', 'delivered', 'not_delivered', 'cancelled') and not nuestro_aviso:
         return salto(f"envío ML ya {sh.get('status')}")
 
     sn = str(envio_atene or sid)
