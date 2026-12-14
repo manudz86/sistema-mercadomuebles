@@ -16276,8 +16276,12 @@ def papel_azul_pdf(venta_id):
     cursor.close(); conn.close()
 
     # Impreso desde Ventas Activas (?aviso_ml=1): ML Flete Propio → "En camino" (una sola vez)
+    # Si va por Atené no: ML se entera cuando Atené la retira (seguimiento de estados de atene_flex)
     if request.args.get('aviso_ml') == '1':
-        ml_avisar_envio_me1_bg([venta_id], 'shipped')
+        import atene_flex as _atf
+        if not query_one("SELECT 1 FROM atene_envios WHERE venta_id=%s AND ambiente=%s "
+                         "AND atene_order_id IS NOT NULL", (venta_id, _atf.ambiente())):
+            ml_avisar_envio_me1_bg([venta_id], 'shipped')
 
     es_flex  = (venta.get('metodo_envio') or '').lower() == 'flex'
     es_turbo = (venta.get('metodo_envio') or '').lower() == 'turbo'

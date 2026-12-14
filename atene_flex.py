@@ -448,8 +448,86 @@ def sync_estados():
 
 
 # ---------------------------------------------------------------- jobs (APScheduler, 5 workers)
+def seguimiento_atene(simular=False):
+    """Atené → nosotros: lee el estado de cada orden nuestra en Atené (atene_envios del ambiente, últimos
+    30 días, venta no entregada/cancelada) y:
+      - en camino (delivery_stage in_progress), venta en proceso → aviso a ML "salió a distribución"
+        (ml_avisar_envio_me1: solo ML Flete Propio, idempotente, no repite lo que ML ya tiene);
+      - entregada (finished + delivered), venta en proceso → venta Entregada (el stock ya se descontó al
+        pasar a proceso) + aviso a ML "entregado";
+      - cancelada / terminada sin entregar, o entregada con la venta todavía pendiente → solo alerta en
+        el log (solo hacia adelante: nunca deshace nada).
+    simular=True: no escribe nada, devuelve lo que haría en 'detalle'."""
+    import app as APP
+    query_db, _, execute_db, _ = _app()
+    filas = query_db("SELECT a.id, a.venta_id, a.atene_order_id, a.estado_atene, v.numero_venta, "
+                     "v.estado_entrega, v.clearsale_estado, v.metodo_envio FROM atene_envios a "
+                     "JOIN ventas v ON v.id = a.venta_id WHERE a.ambiente=%s AND a.atene_order_id IS NOT NULL "
+                     "AND v.estado_entrega IN ('pendiente','en_proceso') "
+                     "AND a.creado >= UTC_TIMESTAMP() - INTERVAL 30 DAY", (ambiente(),))
+    res = {'en_camino': 0, 'entregadas': 0, 'alertas': 0, 'errores': 0, 'detalle': []}
+    for f in filas:
+        nv = f['numero_venta']
+        try:
+            d = A.ver_orden(f['atene_order_id']).json().get('data') or {}
+            st = d.get('status') if isinstance(d.get('status'), dict) else {'status': d.get('status')}
+            est, stage = st.get('status'), d.get('delivery_stage')
+            cambio = est != f['estado_atene']
+            accion = None
+            if est in ('canceled', 'cancelled') or (stage == 'finished' and est != 'delivered'):
+                if cambio:
+                    accion = ('alerta', f"Atené: orden {f['atene_order_id']} de {nv} quedó "
+                                        f"'{st.get('status_name') or est}': revisar a mano")
+            elif est == 'delivered' or (stage == 'finished'):
+                if f['estado_entrega'] == 'en_proceso':
+                    accion = ('entregada', f"{nv}: Atené la entregó → Entregada")
+                elif cambio:
+                    accion = ('alerta', f"Atené entregó {nv} (orden {f['atene_order_id']}) pero en el "
+                                        f"sistema sigue {f['estado_entrega']}: pasarla a mano")
+            elif stage == 'in_progress' and f['estado_entrega'] == 'en_proceso' and cambio:
+                accion = ('en_camino', f"{nv}: Atené la tiene en camino → aviso a ML")
+            if accion:
+                res['detalle'].append(accion[1])
+            if simular:
+                continue
+            if accion and accion[0] == 'alerta':
+                APP.log_evento('WARNING', 'atene', 'estado_atene', accion[1], venta_id=f['venta_id'],
+                               usuario='Sistema')
+                res['alertas'] += 1
+            elif accion and accion[0] == 'en_camino':
+                APP.ml_avisar_envio_me1(f['venta_id'], 'out_for_delivery')
+                res['en_camino'] += 1
+            elif accion and accion[0] == 'entregada':
+                bloquea, motivo = APP.clearsale_bloquea(f, APP.clearsale_modo_actual())
+                if bloquea:
+                    APP.log_evento('WARNING', 'atene', 'entrega_bloqueada', f'{nv}: {motivo}',
+                                   venta_id=f['venta_id'], usuario='Sistema')
+                    res['alertas'] += 1
+                else:
+                    execute_db("UPDATE ventas SET estado_entrega='entregada', "
+                               "fecha_entrega=DATE_SUB(NOW(), INTERVAL 3 HOUR), fecha_modificacion=NOW() "
+                               "WHERE id=%s AND estado_entrega='en_proceso'", (f['venta_id'],))
+                    APP.log_evento('INFO', 'entrega', 'venta_entregada', f'{nv} entregada por Atené '
+                                   f"(orden {f['atene_order_id']})", venta_id=f['venta_id'], usuario='Atené')
+                    APP.ml_avisar_envio_me1(f['venta_id'], 'delivered')
+                    res['entregadas'] += 1
+            execute_db("UPDATE atene_envios SET estado_atene=%s, ultimo_sync=UTC_TIMESTAMP() WHERE id=%s",
+                       (est, f['id']))
+        except Exception as e:
+            print(f"[ATENE] seguimiento venta {f['venta_id']}: {e}", flush=True)
+            res['errores'] += 1
+    return res
+
+
+def _sync_todo():
+    r = sync_estados()
+    s = seguimiento_atene()
+    s.pop('detalle', None)
+    return {**r, **{f'seg_{k}': v for k, v in s.items()}}
+
+
 def job_estados():
     from zipnova_bp import _con_lock   # GET_LOCK + intervalo mínimo: corre un solo worker
-    res = _con_lock('atene_estados', 20 * 60, sync_estados)
-    if res and (res['informados'] or res['errores']):
+    res = _con_lock('atene_estados', 20 * 60, _sync_todo)
+    if res and any(v for k, v in res.items() if k != 'sin_cambio'):
         print(f'[ATENE] estados: {res}', flush=True)
