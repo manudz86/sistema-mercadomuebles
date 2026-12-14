@@ -258,8 +258,9 @@ def orden_me1(sale_number):
 
 def cargar_venta_me1(venta_id, origen='manual', usuario=None, simular=False, envio_atene=None):
     """ME1 (flete propio de ML): busca la orden que Atené importó de ML (sale_number = ID de envío)
-    y le reemplaza los productos por nuestros bultos (PUT order_products/by_sale_number). No crea
-    nada: si Atené todavía no la importó, no se carga. Mismo formato de respuesta que cargar_venta.
+    y le reemplaza los productos por nuestros bultos (PUT order_products/by_sale_number). Si Atené
+    no la importó: antes de HORAS_ESPERA_IMPORT desde la venta no se carga; después la crea
+    _crear_me1 con los datos del envío de ML. Mismo formato de respuesta que cargar_venta.
     envio_atene: solo para probar en staging (las órdenes ME1 de staging son de mentira)."""
     _, query_one, _, cargar_ml_token = _app()
 
@@ -298,8 +299,17 @@ def cargar_venta_me1(venta_id, origen='manual', usuario=None, simular=False, env
     sn = str(envio_atene or sid)
     orden = orden_me1(sn)
     if not orden:
-        return {'ok': False, 'saltada': False, 'order_id': None,
-                'msg': f'Atené todavía no importó esta venta de ML (envío {sn}); probá en un rato'}
+        try:
+            horas = (datetime.now(timezone.utc)
+                     - datetime.fromisoformat(o['date_created'])).total_seconds() / 3600
+        except Exception:
+            horas = 0
+        if horas < HORAS_ESPERA_IMPORT:
+            return {'ok': False, 'saltada': False, 'order_id': None,
+                    'msg': f'Atené todavía no importó esta venta de ML (envío {sn}); probá en un rato '
+                           f'(si a las {HORAS_ESPERA_IMPORT} h de la venta sigue sin estar, se crea directo; '
+                           f'van {horas:.1f} h)'}
+        return _crear_me1(venta_id, sh, sn, origen, usuario, simular, horas)
     if orden.get('delivery_stage') != 'initiated':
         return salto(f"la orden {orden['id']} de Atené ya está {orden.get('delivery_stage')}", orden['id'])
     base = {'origen': origen, 'usuario': usuario, 'servicio': A.SERVICIO_ME1, 'sale_number': sn,
@@ -328,6 +338,49 @@ def cargar_venta_me1(venta_id, origen='manual', usuario=None, simular=False, env
     A.ordenes_cargadas(A.servicio_me1_atene(), ttl=0)   # que el botón 🚚 Atené aparezca ya
     return {'ok': True, 'saltada': False, 'order_id': nueva['id'],
             'msg': f"ME1 marcada en Atené: orden {nueva['id']}, {nueva.get('total_pieces')} bulto(s)"}
+
+
+HORAS_ESPERA_IMPORT = 4   # pasado este tiempo desde la venta de ML sin que Atené la importe, la creamos
+
+
+def _crear_me1(venta_id, sh, sn, origen, usuario, simular, horas):
+    """ME1 que Atené no importó de ML: la creamos nosotros (servicio servicio_me1_atene(), sale_number =
+    ID de envío de ML como las importadas, dirección del envío de ML, nuestros bultos). Queda marcada
+    servicio='me1' en atene_envios, así el botón de etiqueta la encuentra igual que a las importadas."""
+    _, query_one, _, _ = _app()
+    venta = query_one("SELECT id, numero_venta, nombre_cliente, telefono_cliente, email_cliente, "
+                      "metodo_envio FROM ventas WHERE id=%s", (venta_id,))
+    serv = A.servicio_me1_atene()
+    base = {'origen': origen, 'usuario': usuario, 'servicio': A.SERVICIO_ME1, 'sale_number': sn,
+            'ml_shipment_id': sh.get('id'), 'estado_ml': sh.get('status')}
+    try:
+        prods = A.bultos_de_venta(venta_id)
+        payload = A.armar_orden_flex(venta, sh, prods, A.warehouse_id(), servicio=serv,
+                                     anonimizar=A.es_staging())
+        payload['order']['sale_number'] = sn
+        payload['order']['detail'] = payload['order']['detail'].replace(
+            'ML Flex envío', f"Venta {venta['numero_venta']} | ML ME1 envío", 1)[:150]
+        if simular:
+            return {'ok': True, 'saltada': False, 'order_id': None, 'payload': payload,
+                    'msg': f"Atené no la importó ({horas:.1f} h): SE CREARÍA como {serv}, envío {sn}, "
+                           f"{sum(p['quantity'] for p in prods)} bulto(s)"}
+        r = A.crear_orden(payload)
+        d = r.json() if r.headers.get('content-type', '').startswith('application/json') else {}
+        orden = d.get('data') or {}
+    except Exception as e:
+        if not simular:
+            _guardar(venta, False, **base, error=f'{e}'[:500])
+        return {'ok': False, 'saltada': False, 'msg': f'error armando/enviando: {e}', 'order_id': None}
+    if r.status_code != 200 or not orden.get('id'):
+        err = d.get('message') or d.get('error') or d.get('errors') or r.text[:300]
+        _guardar(venta, False, **base, error=f'{r.status_code} {err}'[:500])
+        return {'ok': False, 'saltada': False, 'msg': f'Atené respondió {r.status_code}: {err}', 'order_id': None}
+    _guardar(venta, True, **base, atene_order_id=orden['id'], bultos=orden.get('total_pieces'),
+             precio=orden.get('total_price'))
+    A.ordenes_cargadas(serv, ttl=0)   # que el botón 🚚 Atené aparezca ya
+    return {'ok': True, 'saltada': False, 'order_id': orden['id'],
+            'msg': f"Atené no la había importado: creada como {serv}, orden {orden['id']}, "
+                   f"{orden.get('total_pieces')} bulto(s)"}
 
 
 def me1_marcadas(venta_ids):
