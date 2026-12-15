@@ -18,7 +18,8 @@ from dotenv import dotenv_values
 
 ENV_PATH = '/home/cannon/app/config/.env'
 PATAS_PESO_G = 1000               # = ZIPNOVA_PATAS_PESO del cotizador
-PATAS_PCT_BASE = 0.05             # valor declarado de patas = 5% del costo de cada base (se descuenta a la base)
+IVA = 1.21                        # valor declarado = costo de compra + IVA
+PATAS_PCT_BASE = 0.05            # valor declarado de patas = 5% del costo de cada base (se descuenta a la base)
 SKUS_ALMOHADA = {'CLASICA', 'SUBLIME', 'CERVICAL', 'RENOVATION', 'PLATINO', 'DORAL', 'DUAL',
                  'EXCLUSIVE', 'TRIANGULO', 'TRIANGULOX2', 'CONTOUR'}   # = cotizador
 _tok = {'v': None, 'exp': 0, 'refresh': None}
@@ -91,7 +92,7 @@ def _db():
 
 def bultos_de_venta(venta_id, cur=None):
     """Lista de productos para Atene, uno por tipo de bulto (parts=1, packing separado).
-    Bultos = los del cotizador de envíos. Valor declarado = COSTO de compra (lista Cannon, el mismo
+    Bultos = los del cotizador de envíos. Valor declarado = COSTO de compra + IVA (lista Cannon, el mismo
     de _build_precio_compra_map) de cada bulto; el bulto de patas declara PATAS_PCT_BASE del costo de
     cada base (se le descuenta a la base) + el costo de las almohadas del combo. Si un SKU no tiene
     costo cargado se usa, para ese bulto, el precio de venta repartido por peso (como antes)."""
@@ -102,9 +103,9 @@ def bultos_de_venta(venta_id, cur=None):
     except Exception:
         _cmap = {}
 
-    def _costo(s):
+    def _costo(s):   # costo de lista Cannon es neto (sin IVA): se declara con IVA
         s = (s or '').upper()
-        return float(_cmap.get(s) or _cmap.get(s.replace('_DEP', '').replace('_FULL', '')) or 0)
+        return float(_cmap.get(s) or _cmap.get(s.replace('_DEP', '').replace('_FULL', '')) or 0) * IVA
     cur.execute("SELECT sku, cantidad, precio_unitario FROM items_venta WHERE venta_id=%s", (venta_id,))
     items = cur.fetchall()
     if not items:
