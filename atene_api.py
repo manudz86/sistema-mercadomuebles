@@ -18,6 +18,7 @@ from dotenv import dotenv_values
 
 ENV_PATH = '/home/cannon/app/config/.env'
 PATAS_PESO_G = 1000               # = ZIPNOVA_PATAS_PESO del cotizador
+PATAS_PCT_BASE = 0.05             # valor declarado de patas = 5% del costo de cada base (se descuenta a la base)
 SKUS_ALMOHADA = {'CLASICA', 'SUBLIME', 'CERVICAL', 'RENOVATION', 'PLATINO', 'DORAL', 'DUAL',
                  'EXCLUSIVE', 'TRIANGULO', 'TRIANGULOX2', 'CONTOUR'}   # = cotizador
 _tok = {'v': None, 'exp': 0, 'refresh': None}
@@ -90,9 +91,20 @@ def _db():
 
 def bultos_de_venta(venta_id, cur=None):
     """Lista de productos para Atene, uno por tipo de bulto (parts=1, packing separado).
-    Bultos = los del cotizador de envíos. El valor declarado de cada unidad vendida se
-    reparte entre sus bultos por peso (la parte de patas/almohadas va al bulto de patas)."""
+    Bultos = los del cotizador de envíos. Valor declarado = COSTO de compra (lista Cannon, el mismo
+    de _build_precio_compra_map) de cada bulto; el bulto de patas declara PATAS_PCT_BASE del costo de
+    cada base (se le descuenta a la base) + el costo de las almohadas del combo. Si un SKU no tiene
+    costo cargado se usa, para ese bulto, el precio de venta repartido por peso (como antes)."""
     cur = cur or _db().cursor()
+    try:
+        from app import _build_precio_compra_map
+        _cmap = _build_precio_compra_map() or {}
+    except Exception:
+        _cmap = {}
+
+    def _costo(s):
+        s = (s or '').upper()
+        return float(_cmap.get(s) or _cmap.get(s.replace('_DEP', '').replace('_FULL', '')) or 0)
     cur.execute("SELECT sku, cantidad, precio_unitario FROM items_venta WHERE venta_id=%s", (venta_id,))
     items = cur.fetchall()
     if not items:
@@ -117,20 +129,29 @@ def bultos_de_venta(venta_id, cur=None):
         comps = cur.fetchall()
         for _ in range(int(it['cantidad'])):
             if comps:                                 # sommier / combo
-                fisicos, extra_g = [], PATAS_PESO_G
+                fisicos, extra_g, almos = [], PATAS_PESO_G, []
                 for c in comps:
                     cant = int(c['cant'] or 1)
                     if c['sku'] in SKUS_ALMOHADA:
                         extra_g += (c['peso_gramos'] or 0) * cant
+                        almos += [(c['sku'], (c['peso_gramos'] or 0) * cant, cant)]
                         continue
                     alto_def = 21 if c['sku'].startswith('BASE_') else 27
                     fisicos += [(c['sku'], c['nombre'], c['alto_cm'] or alto_def, c['ancho_cm'] or 100,
                                  c['largo_cm'] or 190, max(10, c['peso_gramos'] or 20000))] * cant
                 tot_g = sum(f[5] for f in fisicos) + extra_g
+                pv = float(it['precio_unitario'])
                 for f in fisicos:
-                    _sumar(*f, float(it['precio_unitario']) * f[5] / tot_g, sku)
+                    cst = _costo(f[0])
+                    if cst and f[0].startswith('BASE_'):        # parte de la base va al bulto de patas
+                        patas_precio += cst * PATAS_PCT_BASE
+                        cst *= 1 - PATAS_PCT_BASE
+                    _sumar(*f, cst or pv * f[5] / tot_g, sku)
                 patas_g += extra_g
-                patas_precio += float(it['precio_unitario']) * extra_g / tot_g
+                for a_sku, a_g, a_cant in almos:
+                    patas_precio += _costo(a_sku) * a_cant or pv * a_g / tot_g
+                if not any(f[0].startswith('BASE_') and _costo(f[0]) for f in fisicos):
+                    patas_precio += pv * PATAS_PESO_G / tot_g   # patas sin base con costo: como antes
             else:                                     # colchón o producto simple
                 cur.execute("SELECT sku, nombre, alto_cm, ancho_cm, largo_cm, peso_gramos "
                             "FROM productos_base WHERE sku=%s", (sku,))
@@ -139,7 +160,7 @@ def bultos_de_venta(venta_id, cur=None):
                     raise ValueError(f'{sku}: no está en productos_base ni productos_compuestos')
                 _sumar(pb['sku'], pb['nombre'], pb['alto_cm'] or 27, pb['ancho_cm'] or 100,
                        pb['largo_cm'] or 190, max(10, pb['peso_gramos'] or 20000),
-                       float(it['precio_unitario']), sku)
+                       _costo(pb['sku']) or float(it['precio_unitario']), sku)
     if patas_g:
         _sumar('PATAS', 'Patas y accesorios', 30, 20, 10, max(10, int(patas_g)), patas_precio, 'sommier')
     return list(agrup.values())
@@ -202,9 +223,23 @@ SERVICIO_ME1 = 'me1'               # flete propio de ML: Atené la importa sola 
 
 
 def servicio_me1_atene():
-    """Servicio con el que Atené guarda las ME1 que importa de ML: 'me1' en staging (cargadas a mano),
-    'prime' en producción (así las importa la integración con ML)."""
+    """Servicio con el que Atené guarda las ME1 que importa de ML: 'me1' (staging y producción,
+    visto en prod el 15/12/2026 con la orden 225901)."""
+    return SERVICIO_ME1
+
+
+def servicio_crear_me1():
+    """Servicio con el que CREAMOS nosotros una ME1 que Atené no importó: en producción no tenemos 'me1'
+    habilitado para crear → 'prime'."""
     return SERVICIO_ME1 if es_staging() else SERVICIO_PROPIO
+
+
+def ordenes_me1(ttl=60):
+    """{sale_number: orden} de las ME1: las importadas de ML (me1) y las que creamos nosotros (prime con
+    sale_number = ID de envío). Si hay de las dos, gana la importada."""
+    d = dict(ordenes_cargadas(servicio_crear_me1(), ttl=ttl)) if servicio_crear_me1() != SERVICIO_ME1 else {}
+    d.update(ordenes_cargadas(SERVICIO_ME1, ttl=ttl))
+    return d
 
 
 def warehouse_id():

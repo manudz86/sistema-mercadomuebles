@@ -250,10 +250,11 @@ def orden_me1(sale_number):
     r = A.buscar_por_venta(sale_number)
     r.raise_for_status()
     fil = [o for o in (r.json().get('data') or []) if str(o.get('sale_number')) == str(sale_number)
-           and o.get('delivery_service') == A.servicio_me1_atene()
+           and o.get('delivery_service') in (A.servicio_me1_atene(), A.servicio_crear_me1())
            and ((o.get('status') or {}).get('status') if isinstance(o.get('status'), dict)
                 else o.get('status')) not in ('canceled', 'cancelled')]
-    return max(fil, key=lambda o: o['id']) if fil else None
+    # la importada de ML (me1) antes que una creada por nosotros
+    return max(fil, key=lambda o: (o.get('delivery_service') == A.servicio_me1_atene(), o['id'])) if fil else None
 
 
 def cargar_venta_me1(venta_id, origen='manual', usuario=None, simular=False, envio_atene=None):
@@ -339,7 +340,7 @@ def cargar_venta_me1(venta_id, origen='manual', usuario=None, simular=False, env
         return {'ok': False, 'saltada': False, 'msg': f'Atené respondió {r.status_code}: {err}', 'order_id': None}
     _guardar(venta, True, **base, atene_order_id=nueva['id'], bultos=nueva.get('total_pieces'),
              precio=nueva.get('total_price'))
-    A.ordenes_cargadas(A.servicio_me1_atene(), ttl=0)   # que el botón 🚚 Atené aparezca ya
+    A.ordenes_me1(ttl=0)   # que el botón 🚚 Atené aparezca ya
     return {'ok': True, 'saltada': False, 'order_id': nueva['id'],
             'msg': f"ME1 marcada en Atené: orden {nueva['id']}, {nueva.get('total_pieces')} bulto(s)"}
 
@@ -354,7 +355,7 @@ def _crear_me1(venta_id, sh, sn, origen, usuario, simular, horas):
     _, query_one, _, _ = _app()
     venta = query_one("SELECT id, numero_venta, nombre_cliente, telefono_cliente, email_cliente, "
                       "metodo_envio FROM ventas WHERE id=%s", (venta_id,))
-    serv = A.servicio_me1_atene()
+    serv = A.servicio_crear_me1()
     base = {'origen': origen, 'usuario': usuario, 'servicio': A.SERVICIO_ME1, 'sale_number': sn,
             'ml_shipment_id': sh.get('id'), 'estado_ml': sh.get('status')}
     try:
