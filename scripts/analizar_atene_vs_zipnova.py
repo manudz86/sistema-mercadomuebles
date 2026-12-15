@@ -22,6 +22,13 @@ DESTINOS = [('8300', 'Neuquén', 'Neuquén'), ('9000', 'Comodoro Rivadavia', 'Ch
 SERVICIO = 'smart'
 IVA_ATENE = 1.21   # Atené cotiza sin IVA (confirmado); Zipnova ya viene con IVA (price_incl_tax)
 ORIGEN_CP = '1407'
+# Cotización puntual: sku=SKU:valor_declarado  cp=CP:Ciudad:Provincia  (reemplazan las listas de arriba)
+_sku = [a[4:] for a in sys.argv if a.startswith('sku=')]
+_cp = [a[3:] for a in sys.argv if a.startswith('cp=')]
+if _sku:
+    PRODUCTOS = {s.split(':')[0]: int(s.split(':')[1]) for s in _sku}
+if _cp:
+    DESTINOS = [tuple(c.split(':', 2)) for c in _cp]
 
 env = dotenv_values('/home/cannon/app/config/.env')
 prod = '--prod' in sys.argv
