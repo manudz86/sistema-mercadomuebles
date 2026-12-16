@@ -29,6 +29,7 @@ if _sku:
     PRODUCTOS = {s.split(':')[0]: int(s.split(':')[1]) for s in _sku}
 if _cp:
     DESTINOS = [tuple(c.split(':', 2)) for c in _cp]
+SERVICIO = next((a[5:] for a in sys.argv if a.startswith('serv=')), SERVICIO)   # serv=prime para AMBA
 
 env = dotenv_values('/home/cannon/app/config/.env')
 prod = '--prod' in sys.argv
