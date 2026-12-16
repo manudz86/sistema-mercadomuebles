@@ -27,6 +27,10 @@ _sku = [a[4:] for a in sys.argv if a.startswith('sku=')]
 _cp = [a[3:] for a in sys.argv if a.startswith('cp=')]
 if _sku:
     PRODUCTOS = {s.split(':')[0]: int(s.split(':')[1]) for s in _sku}
+    # sku=SKU:valor:cantidad → valor declarado TOTAL de las N unidades
+    CANT = {s.split(':')[0]: int(s.split(':')[2]) for s in _sku if s.count(':') >= 2}
+else:
+    CANT = {}
 if _cp:
     DESTINOS = [tuple(c.split(':', 2)) for c in _cp]
 SERVICIO = next((a[5:] for a in sys.argv if a.startswith('serv=')), SERVICIO)   # serv=prime para AMBA
@@ -106,7 +110,7 @@ filas = []
 vol = []   # cuadro de volumen / aforo por SKU (--volumen)
 with APP.app.app_context():
     for sku, declarado in PRODUCTOS.items():
-        bultos = APP._armar_bultos_cotizador([{'sku': sku, 'cantidad': 1}])
+        bultos = APP._armar_bultos_cotizador([{'sku': sku, 'cantidad': CANT.get(sku, 1)}])
         DIMS.clear()
         if '--volumen' in sys.argv:
             cot_atene(bultos, declarado, DESTINOS[0][0])
