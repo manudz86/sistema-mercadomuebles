@@ -17652,10 +17652,13 @@ def _importar_orden_automatica(orden, access_token):
         # Bug fix: en algunas órdenes ML reporta paid_amount sin sumar el flete
         # (la mayoría sí lo suma). Detectamos el caso y agregamos el flete cuando
         # el shipment está marcado como pagado por ML (substatus='shipment_paid').
+        # Envío gratis para el comprador (shipping_option.cost == 0 → list_cost_vendedor > 0):
+        # el flete lo paga el vendedor, NO se suma a lo abonado (ML-2000020291539460, 17/12/2026).
         if (importe_abonado <= importe_total
                 and costo_flete > 0
                 and metodo_envio in ['Flete Propio', 'Zippin']
-                and shipping.get('substatus') == 'shipment_paid'):
+                and shipping.get('substatus') == 'shipment_paid'
+                and not float(shipping.get('list_cost_vendedor') or 0)):
             pago_mp += costo_flete
             importe_abonado += costo_flete
 
@@ -18518,7 +18521,8 @@ def _rechequear_orden_ml(venta_id, orden_id, access_token, venta_actual):
         if (metodo_envio_actual in ('Flete Propio', 'Zippin')
                 and costo_flete_actual > 0
                 and importe_abonado_actual <= importe_total_actual
-                and shipment_substatus == 'shipment_paid'):
+                and shipment_substatus == 'shipment_paid'
+                and not float((shipping or {}).get('list_cost_vendedor') or 0)):   # envío gratis p/ comprador
             updates['importe_abonado'] = importe_abonado_actual + costo_flete_actual
             updates['pago_mercadopago'] = pago_mp_actual + costo_flete_actual
             flete_aplicado_ahora = True
