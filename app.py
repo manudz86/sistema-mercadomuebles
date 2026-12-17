@@ -10601,7 +10601,7 @@ def promociones_ml_aplicar():
     tipo = (data.get('promotion_type') or 'PRICE_DISCOUNT').strip().upper()
     promotion_id = (data.get('promotion_id') or '').strip()
     offer_id = (data.get('offer_id') or '').strip()
-    if tipo not in ('PRICE_DISCOUNT', 'DEAL', 'SMART', 'PRICE_MATCHING', 'PRE_NEGOTIATED'):
+    if tipo not in ('PRICE_DISCOUNT', 'DEAL', 'SMART', 'PRICE_MATCHING', 'PRE_NEGOTIATED', 'SMART_LIGHTNING'):
         return jsonify({'ok': False, 'error': 'Tipo de promo no soportado'})
     # Checkbox "aplicar aunque supere el tope": trae el aporte que el usuario vio
     # y aceptó. Sin esto, toda promo por encima del tope se revierte sola.
@@ -10616,7 +10616,7 @@ def promociones_ml_aplicar():
                         'error': (f'{autorizado_pct}% supera el tope duro de '
                                   f'{_promo_tope_duro()}%. Si de verdad querés aplicarla, '
                                   f'subí el tope duro desde el catálogo.')})
-    if tipo in ('DEAL', 'SMART', 'PRICE_MATCHING', 'PRE_NEGOTIATED') and not promotion_id:
+    if tipo in ('DEAL', 'SMART', 'PRICE_MATCHING', 'PRE_NEGOTIATED', 'SMART_LIGHTNING') and not promotion_id:
         return jsonify({'ok': False, 'error': 'Falta el id de la campaña'})
     access_token = cargar_ml_token()
     if not access_token:
@@ -10624,14 +10624,18 @@ def promociones_ml_aplicar():
     # SMART / PRICE_MATCHING: el precio lo fija ML. Requieren offer_id (ref_id del
     # candidato). Si no vino (ej. desde el modo campaña, que no devuelve ref_id),
     # lo resolvemos leyendo el candidato de la propia publicación.
-    if tipo in ('SMART', 'PRICE_MATCHING', 'PRE_NEGOTIATED') and not offer_id:
+    # SMART_LIGHTNING: siempre se lee el candidato, para sacar también el rango de stock.
+    stock_rango = None
+    if (tipo in ('SMART', 'PRICE_MATCHING', 'PRE_NEGOTIATED') and not offer_id) or tipo == 'SMART_LIGHTNING':
         try:
             rg = ml_request('get', f'https://api.mercadolibre.com/seller-promotions/items/{mla}',
                             access_token, params={'app_version': 'v2'})
             for p in (rg.json() or []):
                 if isinstance(p, dict) and p.get('type') == tipo and \
-                   (not promotion_id or p.get('id') == promotion_id) and p.get('ref_id'):
+                   (not promotion_id or p.get('id') == promotion_id) and p.get('ref_id') and \
+                   (not offer_id or p.get('ref_id') == offer_id):
                     offer_id = p['ref_id']
+                    stock_rango = p.get('stock')
                     break
         except Exception:
             pass
@@ -10680,6 +10684,11 @@ def promociones_ml_aplicar():
     else:  # SMART / PRICE_MATCHING — el precio lo fija ML; requiere offer_id (ref_id del candidato)
         body = {'promotion_type': tipo, 'promotion_id': promotion_id, 'offer_id': offer_id}
         del_qs = f'promotion_type={tipo}&promotion_id={promotion_id}'
+        if tipo == 'SMART_LIGHTNING':   # relámpago co-financiada: además compromete stock
+            stk = _promo_stock_smart_lightning(stock_rango)
+            if not stk:
+                return jsonify({'ok': False, 'error': f'La relámpago no informó rango de stock válido ({stock_rango})'})
+            body['stock'] = stk
     post_url = f'https://api.mercadolibre.com/seller-promotions/items/{mla}?app_version=v2'
 
     def _safe_json(resp):
@@ -10729,7 +10738,7 @@ def promociones_ml_aplicar():
         # de a una publicación no dejaba NINGÚN rastro ni tenía red de contención.
         res_ind = {'ok': True, 'tipo': tipo, 'deal_price': precio_final,
                    'original_price': orig, 'pct': pct, 'finish_date': finish_date}
-        if tipo in ('SMART', 'PRICE_MATCHING', 'PRE_NEGOTIATED', 'DEAL'):
+        if tipo in ('SMART', 'PRICE_MATCHING', 'PRE_NEGOTIATED', 'DEAL', 'SMART_LIGHTNING'):
             try:
                 _mp = request.form.get('mostrado_pct') or (request.get_json(silent=True) or {}).get('mostrado_pct')
                 _mp = float(str(_mp).replace(',', '.')) if _mp not in (None, '', '999') else None
@@ -11011,6 +11020,16 @@ def _promo_verificar_y_registrar(access_token, mla, tipo, promotion_id, res,
     return res
 
 
+def _promo_stock_smart_lightning(rango):
+    """Stock a comprometer en una SMART_LIGHTNING: el máximo del rango que informa ML (igual
+    criterio que LIGHTNING). None si el rango no sirve."""
+    try:
+        smin, smax = int((rango or {}).get('min')), int((rango or {}).get('max'))
+    except (TypeError, ValueError):
+        return None
+    return smax if smax >= max(smin, 1) else None
+
+
 def _participar_campania_una(access_token, mla, tipo, promotion_id):
     """Une UNA publicación a una campaña de precio fijo (SMART / PRICE_MATCHING).
     El precio lo fija ML. Devuelve dict {ok, tipo, deal_price, original_price, pct, error}.
@@ -11023,6 +11042,7 @@ def _participar_campania_una(access_token, mla, tipo, promotion_id):
 
     # 1) resolver offer_id (ref_id del candidato de esta publi para esta campaña)
     offer_id = None
+    stock_rango = None
     try:
         rg = ml_request('get', f'https://api.mercadolibre.com/seller-promotions/items/{mla}',
                         access_token, params={'app_version': 'v2'})
@@ -11033,6 +11053,7 @@ def _participar_campania_una(access_token, mla, tipo, promotion_id):
                (not promotion_id or p.get('id') == promotion_id) and p.get('ref_id') and \
                (p.get('status') or '').lower() == 'candidate':
                 offer_id = p['ref_id']
+                stock_rango = p.get('stock')
                 break
     except Exception:
         pass
@@ -11040,6 +11061,11 @@ def _participar_campania_una(access_token, mla, tipo, promotion_id):
         return {'ok': False, 'error': 'Sin oferta candidata (puede que ya esté activa o no aplique)'}
 
     body = {'promotion_type': tipo, 'promotion_id': promotion_id, 'offer_id': offer_id}
+    if tipo == 'SMART_LIGHTNING':   # relámpago co-financiada: precio de ML + compromiso de stock
+        stk = _promo_stock_smart_lightning(stock_rango)
+        if not stk:
+            return {'ok': False, 'error': f'La relámpago no informó rango de stock válido ({stock_rango})'}
+        body['stock'] = stk
     del_qs = f'promotion_type={tipo}&promotion_id={promotion_id}'
     post_url = f'https://api.mercadolibre.com/seller-promotions/items/{mla}?app_version=v2'
 
@@ -11218,8 +11244,8 @@ def promociones_ml_aplicar_lote():
     promotion_id = (data.get('promotion_id') or '').strip()
     if not isinstance(mlas, list) or not mlas:
         return jsonify({'ok': False, 'error': 'Faltan publicaciones'})
-    if tipo not in ('SMART', 'PRICE_MATCHING', 'LIGHTNING', 'DEAL', 'PRE_NEGOTIATED'):
-        return jsonify({'ok': False, 'error': 'El lote soporta SMART / PRICE_MATCHING / LIGHTNING / DEAL / PRE_NEGOTIATED'})
+    if tipo not in ('SMART', 'PRICE_MATCHING', 'LIGHTNING', 'DEAL', 'PRE_NEGOTIATED', 'SMART_LIGHTNING'):
+        return jsonify({'ok': False, 'error': 'El lote soporta SMART / PRICE_MATCHING / LIGHTNING / DEAL / PRE_NEGOTIATED / SMART_LIGHTNING'})
     if not promotion_id:
         return jsonify({'ok': False, 'error': 'Falta el id de la campaña'})
     access_token = cargar_ml_token()

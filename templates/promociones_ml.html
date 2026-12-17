@@ -124,7 +124,7 @@
                           data-orig="{{ pr.original_price or 0 }}" data-min="{{ pr.min or 0 }}" data-max="{{ pr.max or 0 }}"
                           data-price="{{ pr.price or 0 }}" data-name="{{ pr.name or '' }}" data-status="{{ pr.status }}" data-row="{{ rowid }}"
                           onclick="abrirModal(this)">{{ 'Editar' if activo else ('Aplicar' if pr.tipo == 'PRICE_DISCOUNT' else 'Participar') }}</button>
-                      {% elif pr.tipo in ['SMART', 'PRICE_MATCHING', 'PRE_NEGOTIATED'] and not activo %}
+                      {% elif pr.tipo in ['SMART', 'PRICE_MATCHING', 'PRE_NEGOTIATED', 'SMART_LIGHTNING'] and not activo %}
                         <button class="btn btn-sm btn-primary mp-btn"
                           data-tipo="{{ pr.tipo }}" data-mla="{{ p.mla_id }}" data-pid="{{ pr.id or '' }}" data-offer="{{ pr.ref_id or '' }}"
                           data-orig="{{ pr.original_price or 0 }}" data-price="{{ pr.price or 0 }}"
@@ -183,7 +183,7 @@
             <option value="disponible">Disponibles para sumar</option>
           </select>
           <span class="text-muted" style="font-size:.85rem"><span id="selCount">0</span> seleccionadas</span>
-          {% if campania_tipo in ['SMART', 'PRICE_MATCHING', 'LIGHTNING', 'DEAL', 'PRE_NEGOTIATED'] %}
+          {% if campania_tipo in ['SMART', 'PRICE_MATCHING', 'LIGHTNING', 'DEAL', 'PRE_NEGOTIATED', 'SMART_LIGHTNING'] %}
             <button type="button" id="btnParticipar" class="btn btn-sm btn-primary" onclick="participarSel()" disabled>
               <i class="bi bi-lightning-charge"></i> Participar con seleccionadas
             </button>
@@ -741,12 +741,14 @@ async function participarSel(){
     msgConf = '¿Participar en la relámpago «'+CAMP_NOMBRE+'» con '+sel.length+' publicación(es)?\nSe usa el MENOR descuento exigido y se compromete el MÁXIMO stock permitido por cada publi.';
   else if(esDeal)
     msgConf = '¿Participar en la oferta «'+CAMP_NOMBRE+'» con '+sel.length+' publicación(es)?\nSe aplica el MENOR descuento exigido por cada publi (mejor margen).';
+  else if(CAMP_TIPO === 'SMART_LIGHTNING')
+    msgConf = '¿Participar en la relámpago co-financiada «'+CAMP_NOMBRE+'» con '+sel.length+' publicación(es)?\nEl precio lo fija ML y se compromete el MÁXIMO stock permitido por cada publi.';
   else
     msgConf = '¿Participar en «'+CAMP_NOMBRE+'» con '+sel.length+' publicación(es)?\nEl precio lo fija ML (promo de precio fijo, co-financiada).';
   if(!confirm(msgConf)) return;
   var btn = document.getElementById('btnParticipar'), txt = btn.innerHTML;
   btn.disabled = true;
-  var esFijo = (CAMP_TIPO === 'SMART' || CAMP_TIPO === 'PRICE_MATCHING' || CAMP_TIPO === 'LIGHTNING' || CAMP_TIPO === 'DEAL' || CAMP_TIPO === 'PRE_NEGOTIATED');
+  var esFijo = (CAMP_TIPO === 'SMART' || CAMP_TIPO === 'PRICE_MATCHING' || CAMP_TIPO === 'LIGHTNING' || CAMP_TIPO === 'DEAL' || CAMP_TIPO === 'PRE_NEGOTIATED' || CAMP_TIPO === 'SMART_LIGHTNING');
   var ok=0, fail=0;
 
   if(esFijo){
@@ -825,9 +827,10 @@ function abrirModal(btn){
          seller:d.seller||''};   // tu aporte mostrado, para el historial
   document.getElementById('mp-mla').value = d.mla;
   document.getElementById('mp-error').style.display='none';
-  var esFijo = (d.tipo === 'SMART' || d.tipo === 'PRICE_MATCHING' || d.tipo === 'PRE_NEGOTIATED'), esPD = (d.tipo === 'PRICE_DISCOUNT');
+  var esFijo = (d.tipo === 'SMART' || d.tipo === 'PRICE_MATCHING' || d.tipo === 'PRE_NEGOTIATED' || d.tipo === 'SMART_LIGHTNING'), esPD = (d.tipo === 'PRICE_DISCOUNT');
   var tit = {PRICE_DISCOUNT:'Aplicar mi descuento', DEAL:'Participar en '+(d.name||'la campaña'),
              SMART:'Participar en '+(d.name||'la campaña'),
+             SMART_LIGHTNING:'Participar en '+(d.name||'la relámpago')+' (compromete el máximo stock que pide ML)',
              PRICE_MATCHING:'Participar en '+(d.name||'¡Gánale a la competencia!'),
              PRE_NEGOTIATED:'Participar en '+(d.name||'la promo prenegociada')};
   document.getElementById('mp-titulo').textContent = tit[d.tipo] || 'Promo';
@@ -886,7 +889,7 @@ function mpDeal(){
   return isNaN(a)?null:Math.round(a);
 }
 function mpRecalc(){
-  if(_mp.tipo==='SMART' || _mp.tipo==='PRICE_MATCHING' || _mp.tipo==='PRE_NEGOTIATED') return;
+  if(_mp.tipo==='SMART' || _mp.tipo==='PRICE_MATCHING' || _mp.tipo==='PRE_NEGOTIATED' || _mp.tipo==='SMART_LIGHTNING') return;
   var lista = parseFloat(document.getElementById('mp-lista').value)||0;
   var deal = mpDeal();
   var box = document.getElementById('mp-preview');
@@ -899,7 +902,7 @@ function mpRecalc(){
 }
 function mpConfirmar(){
   var err = document.getElementById('mp-error');
-  var esFijo = (_mp.tipo==='SMART' || _mp.tipo==='PRICE_MATCHING' || _mp.tipo==='PRE_NEGOTIATED');
+  var esFijo = (_mp.tipo==='SMART' || _mp.tipo==='PRICE_MATCHING' || _mp.tipo==='PRE_NEGOTIATED' || _mp.tipo==='SMART_LIGHTNING');
   var body = {mla:_mp.mla, promotion_type:_mp.tipo};
   if(_mp.pid) body.promotion_id = _mp.pid;
   if(esFijo) body.offer_id = _mp.offer;
@@ -944,7 +947,7 @@ function mpAplicada(rowid, d){
     desc.innerHTML = l;
   }
   var cont = tr.querySelector('.mp-acciones'), btn = tr.querySelector('.mp-btn');
-  if(d.tipo==='SMART' || d.tipo==='PRICE_MATCHING' || d.tipo==='PRE_NEGOTIATED'){ if(btn) btn.remove(); }
+  if(d.tipo==='SMART' || d.tipo==='PRICE_MATCHING' || d.tipo==='PRE_NEGOTIATED' || d.tipo==='SMART_LIGHTNING'){ if(btn) btn.remove(); }
   else if(btn) btn.textContent='Editar';
   if(cont && !tr.querySelector('.mp-salir')){
     var b=document.createElement('button');
