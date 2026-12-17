@@ -9,6 +9,7 @@ colchón por bulto, según cantidad_necesaria), las almohadas incluidas en un co
 bulto propio sino que suman peso a un único bulto "Patas y accesorios" (30x20x10, 1 kg por
 sommier). Medidas y pesos de productos_base (cm / gramos), con los mismos defaults.
 """
+import threading
 import time
 from collections import OrderedDict
 
@@ -384,10 +385,29 @@ def ordenes_flex_cargadas(dias=20, ttl=60):
 def ordenes_cargadas(servicio='flex_select', dias=20, ttl=60):
     """{sale_number: {'id', 'status', 'stage'}} de las órdenes no canceladas del servicio en los últimos
     `dias`. Cache en memoria `ttl` s. Ante cualquier error devuelve lo último que tenga (o {}): nunca
-    debe romper la pantalla que lo usa."""
+    debe romper la pantalla que lo usa.
+    Vencido el cache (y si ya se bajó alguna vez en este worker): devuelve lo que tiene YA y lo refresca
+    en un hilo aparte. Bajar las órdenes tarda ~0,7-1,5 s por servicio y con 5 workers casi cada carga
+    de Ventas activas encontraba el cache vencido (~3 s de espera). ttl=0 o t=0 (invalidado tras crear
+    una orden) siguen bajando en el momento."""
     _cache = _caches_servicio.setdefault(servicio, {'t': 0, 'd': {}})
     if time.time() - _cache['t'] < ttl:
         return _cache['d']
+    if ttl > 0 and _cache['t'] > 0:
+        if not _cache.get('refrescando'):
+            _cache['refrescando'] = True
+
+            def _refrescar():
+                try:
+                    _bajar_ordenes(servicio, dias, ttl, _cache)
+                finally:
+                    _cache['refrescando'] = False
+            threading.Thread(target=_refrescar, daemon=True).start()
+        return _cache['d']
+    return _bajar_ordenes(servicio, dias, ttl, _cache)
+
+
+def _bajar_ordenes(servicio, dias, ttl, _cache):
     try:
         desde = time.strftime('%Y-%m-%d', time.localtime(time.time() - dias * 86400))
         d, page = {}, 1
