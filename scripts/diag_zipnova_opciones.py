@@ -21,6 +21,9 @@ with APP.app.app_context():
     r = requests.post(f'{APP.ZIPNOVA_BASE_URL_ADM}/shipments/quote', json=payload, auth=APP._zipnova_auth_adm(), timeout=40)
     print(r.status_code, f'{len(bultos)} bultos')
     ops = []
+    if '--montos' in os.environ.get('ZN_DEBUG', '--montos'):
+        for o in (r.json().get('all_results') or [])[:3]:
+            print('  amounts:', (o.get('carrier') or {}).get('name'), o.get('amounts'))
     for o in r.json().get('all_results') or r.json().get('results') or []:
         st = o.get('service_type') or {}
         car = o.get('carrier') or {}
