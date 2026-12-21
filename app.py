@@ -5601,6 +5601,15 @@ def ml_avisar_envio_me1_bg(venta_ids, hasta):
         token = None
         for vid in ids:
             try:
+                # Si va por Atené, "En camino"/"Salió a distribución" NO se avisan acá: si ML pasa a shipped
+                # antes de que Atené la retire, Atené cancela su orden ME1 ("Operada por otro operador",
+                # ML-2000020371260784, 21/12/2026). ML se entera por seguimiento_atene cuando Atené la retira.
+                if hasta in ('shipped', 'out_for_delivery'):
+                    import atene_flex as _atf
+                    if query_one("SELECT 1 FROM atene_envios WHERE venta_id=%s AND ambiente=%s "
+                                 "AND atene_order_id IS NOT NULL", (vid, _atf.ambiente())):
+                        print(f'[ML-ENVIO] venta {vid} {hasta}: va por Atené, no se avisa a ML ahora')
+                        continue
                 token = token or cargar_ml_token()
                 ok, msg, _ = ml_avisar_envio_me1(vid, hasta, token=token)
                 if ok is False:
