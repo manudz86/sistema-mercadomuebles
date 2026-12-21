@@ -8365,6 +8365,49 @@ CPS_FLETE_PROPIO = {
 }
 
 
+_cache_cp_flete_propio = {}   # cp -> (timestamp, bool)
+_zipnova_fp_pausa = {'hasta': 0}   # tras un 429 no se consulta por 10 min (no gastar el límite de la tienda)
+
+
+def _cp_tiene_flete_propio(cp, ciudad='', provincia=''):
+    """¿El CP está en el tarifario de Flete Propio cargado en Zipnova? Se cotiza en Zipnova un bulto de
+    referencia y se mira si entre las opciones viene el transporte 'Flete Propio' (la API de Zipnova no
+    expone los tarifarios). Cache 12 h por CP. Si Zipnova falla → None (el que llama usa CPS_FLETE_PROPIO)."""
+    import time as _t
+    cp = (cp or '').strip()
+    if not cp:
+        return None
+    c = _cache_cp_flete_propio.get(cp)
+    if c and _t.time() - c[0] < 12 * 3600:
+        return c[1]
+    if _t.time() < _zipnova_fp_pausa['hasta']:
+        return None
+    try:
+        payload = {'account_id': ZIPNOVA_ACCOUNT_ID_ADM, 'origin_id': ZIPNOVA_ORIGIN_ID_ADM, 'declared_value': 100000,
+                   'destination': {'zipcode': cp, 'city': ciudad or '', 'state': provincia or ''},
+                   'items': [{'sku': 'REF', 'description': 'Colchon', 'weight': 20000,
+                              'height': 25, 'width': 140, 'length': 190}]}
+        r = requests.post(f'{ZIPNOVA_BASE_URL_ADM}/shipments/quote', json=payload, auth=_zipnova_auth_adm(), timeout=15)
+        if r.status_code != 200:
+            if r.status_code == 429:
+                _zipnova_fp_pausa['hasta'] = _t.time() + 600
+            print(f"⚠️ Zipnova quote CP {cp} → HTTP {r.status_code} {r.text[:150]}; se usa la lista fija")
+            return None
+        d = r.json()
+        tiene = False
+        for o in d.get('all_results') or d.get('results') or []:
+            car = o.get('carrier') or {}
+            nombre = car.get('name') if isinstance(car, dict) else str(car)
+            if (nombre or '').strip().lower() == 'flete propio':
+                tiene = True
+                break
+        _cache_cp_flete_propio[cp] = (_t.time(), tiene)
+        return tiene
+    except Exception as e:
+        print(f"⚠️ Zipnova quote CP {cp} falló ({e}); se usa la lista fija")
+        return None
+
+
 def obtener_shipping_completo(shipping_id, access_token, fecha_orden_iso=''):
     """
     Obtener detalles completos de shipping desde ML
@@ -8628,12 +8671,17 @@ def obtener_shipping_completo(shipping_id, access_token, fecha_orden_iso=''):
             
             shipping_data['codigo_postal'] = str(receiver_address.get('zip_code', ''))
 
-            # Reclasificar Flete Propio → Zippin si el CP no está en nuestra cobertura
+            # Reclasificar Flete Propio → Zippin si el CP no está en el tarifario de Flete Propio de Zipnova
+            # (se consulta en vivo; si Zipnova no responde, se usa la lista fija CPS_FLETE_PROPIO)
             if shipping_data.get('metodo_envio') == 'Flete Propio':
                 cp = shipping_data['codigo_postal'].strip()
-                if cp and cp not in CPS_FLETE_PROPIO:
-                    shipping_data['metodo_envio'] = 'Zippin'
-                    print(f"📦 CP {cp} fuera de cobertura → reclasificado a Zippin")
+                if cp:
+                    en_tarifario = _cp_tiene_flete_propio(cp, shipping_data.get('ciudad'), shipping_data.get('provincia'))
+                    if en_tarifario is None:
+                        en_tarifario = cp in CPS_FLETE_PROPIO
+                    if not en_tarifario:
+                        shipping_data['metodo_envio'] = 'Zippin'
+                        print(f"📦 CP {cp} fuera del tarifario de Flete Propio (Zipnova) → reclasificado a Zippin")
             
             # Inferir zona
             if shipping_data['ciudad']:
