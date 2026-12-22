@@ -1,0 +1,256 @@
+{% extends "base.html" %}
+{% block title %}Cambio masivo de precios ML{% endblock %}
+
+{% block content %}
+<style>
+.mas-tabla td, .mas-tabla th { font-size: .8rem; vertical-align: middle; }
+.mas-tabla input.precio { width: 105px; font-size: .8rem; padding: 1px 4px; text-align: right; }
+.mas-tabla tr.alerta { background: #fff4e5; }
+.mas-tabla tr.bloq { background: #fdecea; color: #888; }
+.mas-tabla tr.editado input.precio { border-color: #0d6efd; background: #e7f1ff; }
+.mas-recargos input { max-width: 120px; }
+</style>
+
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+  <h4 class="mb-0"><i class="bi bi-lightning-charge"></i> Cambio masivo de precios ML</h4>
+  <a href="/admin/bot-precios" class="btn btn-sm btn-outline-secondary"><i class="bi bi-robot"></i> Volver al bot (chat)</a>
+</div>
+
+<div class="card mb-3">
+  <div class="card-body mas-recargos">
+    <p class="text-muted small mb-2">
+      Cargá los recargos una vez. Se calcula con la misma fórmula del bot y de "Cargar stock ML".
+      El flex se suma a colchones y sommiers sin Z (no a Compac, bases ni almohadas).
+      La almohada se suma solo a las publis con "almohada" en el título: 1 si el ancho es ≤ 100, 2 si es mayor.
+      <strong>Nada se cambia en ML hasta que revises y aprietes "Aplicar".</strong>
+    </p>
+    <div class="row g-3">
+      <div class="col-lg-7">
+        <div class="fw-semibold mb-1">🚚 Flex por ancho ($)</div>
+        <div class="d-flex flex-wrap gap-2">
+          {% for a in anchos %}
+          <div class="input-group input-group-sm" style="width:auto;">
+            <span class="input-group-text">{{ a }}</span>
+            <input type="text" inputmode="numeric" class="form-control flex-in" data-ancho="{{ a }}"
+                   value="{{ (recargos.flex or {}).get(a) | int if (recargos.flex or {}).get(a) else '' }}" placeholder="0">
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="col-lg-5">
+        <div class="row g-2">
+          <div class="col-6">
+            <label class="fw-semibold small mb-1">🛏️ Precio por almohada ($)</label>
+            <input type="text" inputmode="numeric" id="almohada" class="form-control form-control-sm"
+                   value="{{ recargos.almohada | int if recargos.almohada else '' }}" placeholder="0">
+          </div>
+          <div class="col-6">
+            <label class="fw-semibold small mb-1">⚠️ Alertar cambios mayores a (%)</label>
+            <input type="text" inputmode="numeric" id="umbral" class="form-control form-control-sm" value="{{ recargos.umbral | int if recargos.umbral else 20 }}">
+          </div>
+          <div class="col-12">
+            <label class="fw-semibold small mb-1">SKUs o prefijos (vacío = todos los colchones y sommiers)</label>
+            <input type="text" id="skus" class="form-control form-control-sm" value="{{ recargos.skus or '' }}" placeholder="ej: CEXP SEXP CDO140">
+          </div>
+          <div class="col-12 form-check ms-1">
+            <input class="form-check-input" type="checkbox" id="pausadas" {% if recargos.pausadas is not defined or recargos.pausadas %}checked{% endif %}>
+            <label class="form-check-label small" for="pausadas">Incluir publicaciones pausadas</label>
+          </div>
+        </div>
+      </div>
+    </div>
+    <button class="btn btn-primary mt-3" id="btnCalcular" onclick="calcular()"><i class="bi bi-calculator"></i> Calcular revisión</button>
+  </div>
+</div>
+
+<div id="estado" class="mb-3"></div>
+
+<div id="revision" style="display:none;">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-2" id="resumen"></div>
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <input type="text" id="buscar" class="form-control form-control-sm" style="max-width:220px;" placeholder="Buscar SKU, MLA o título" oninput="render()">
+    <select id="verFiltro" class="form-select form-select-sm" style="max-width:220px;" onchange="render()">
+      <option value="todas">Ver todas</option>
+      <option value="marcadas">Solo tildadas</option>
+      <option value="alertas">Solo con alertas</option>
+      <option value="cambian">Solo las que cambian</option>
+    </select>
+    <button class="btn btn-sm btn-outline-secondary" onclick="tildar(true)">Tildar visibles</button>
+    <button class="btn btn-sm btn-outline-secondary" onclick="tildar(false)">Destildar visibles</button>
+    <button class="btn btn-sm btn-outline-secondary" onclick="descargarCsv()"><i class="bi bi-download"></i> CSV</button>
+    <button class="btn btn-success ms-auto" id="btnAplicar" onclick="aplicar()"></button>
+  </div>
+  <div class="table-responsive" style="max-height:70vh;">
+    <table class="table table-sm table-hover mas-tabla">
+      <thead class="table-light" style="position:sticky;top:0;z-index:1;">
+        <tr><th></th><th>SKU</th><th>Publicación</th><th>Cuotas</th><th class="text-end">Actual</th>
+            <th class="text-end">Nuevo</th><th class="text-end">Δ $</th><th class="text-end">Δ %</th><th>Alertas</th></tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+let JOB = null, FILAS = [], poll = null;
+const $ = id => document.getElementById(id);
+const fmt = n => (n === null || n === undefined || n === '') ? '—' : '$' + Math.round(n).toLocaleString('es-AR');
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const num = v => { const n = parseFloat(String(v || '').replace(/\./g, '').replace(',', '.').replace('$', '')); return isNaN(n) ? 0 : n; };
+
+function calcular() {
+  const flex = {};
+  document.querySelectorAll('.flex-in').forEach(i => flex[i.dataset.ancho] = num(i.value));
+  const body = {flex, almohada: num($('almohada').value), umbral: num($('umbral').value) || 20,
+                skus: $('skus').value, pausadas: $('pausadas').checked};
+  const sinFlex = Object.entries(flex).filter(([a, v]) => !v).map(([a]) => a);
+  if (sinFlex.length && !confirm('Sin flex cargado para: ' + sinFlex.join(', ') + ' cm.\nEsas medidas se calculan sin recargo de flex. ¿Seguir?')) return;
+  $('btnCalcular').disabled = true;
+  $('revision').style.display = 'none';
+  fetch('/admin/bot-precios/masivo/calcular', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})
+    .then(r => r.json()).then(d => {
+      if (!d.ok) throw new Error(d.error || 'error');
+      JOB = d.job; seguir();
+    }).catch(e => { $('estado').innerHTML = '<div class="alert alert-danger">' + esc(e.message) + '</div>'; $('btnCalcular').disabled = false; });
+}
+
+function seguir() {
+  clearTimeout(poll);
+  fetch('/admin/bot-precios/masivo/job/' + JOB).then(r => r.json()).then(d => {
+    if (!d.ok) { $('estado').innerHTML = '<div class="alert alert-warning">' + esc(d.error) + '</div>'; return; }
+    const j = d.job;
+    if (j.estado === 'calculando') {
+      const pct = j.total ? Math.round(100 * j.progreso / j.total) : 0;
+      $('estado').innerHTML = '<div class="alert alert-info mb-0">⏳ ' + esc(j.fase) + '… ' + j.progreso + ' / ' + (j.total || '?') +
+        ' publicaciones. Podés cerrar esta página: sigue en segundo plano.<div class="progress mt-2" style="height:6px;"><div class="progress-bar" style="width:' + pct + '%"></div></div></div>';
+      poll = setTimeout(seguir, 2500);
+    } else if (j.estado === 'listo') {
+      $('estado').innerHTML = '';
+      $('btnCalcular').disabled = false;
+      cargarFilas();
+    } else if (j.estado === 'aplicando' || j.estado === 'aplicado') {
+      mostrarAplicacion(j);
+      if (j.estado === 'aplicando') poll = setTimeout(seguir, 2500);
+      else $('btnCalcular').disabled = false;
+    } else {
+      $('estado').innerHTML = '<div class="alert alert-danger">Error: ' + esc(j.error || j.estado) + '</div>';
+      $('btnCalcular').disabled = false;
+    }
+  }).catch(() => { poll = setTimeout(seguir, 5000); });
+}
+
+function cargarFilas() {
+  fetch('/admin/bot-precios/masivo/job/' + JOB + '?filas=1').then(r => r.json()).then(d => {
+    const j = d.job;
+    FILAS = (j.filas || []).map((f, i) => Object.assign(f, {i, nuevoEdit: f.nuevo, original: f.nuevo}));
+    $('revision').style.display = '';
+    const p = j.params || {};
+    $('resumen').innerHTML = '<span class="text-muted small">Calculado ' + esc(j.creado) + (j.usuario ? ' por ' + esc(j.usuario) : '') +
+      ' · almohada ' + fmt(p.almohada) + ' · ' + (j.omitidas_espejo || 0) + ' publis omitidas (espejos de catálogo' + (p.pausadas ? '' : ' / pausadas') + ')</span>';
+    render();
+  });
+}
+
+function visibles() {
+  const q = $('buscar').value.trim().toLowerCase(), v = $('verFiltro').value;
+  return FILAS.filter(f => {
+    if (q && !(f.sku + ' ' + f.mla_id + ' ' + f.titulo).toLowerCase().includes(q)) return false;
+    if (v === 'marcadas') return f.marcada;
+    if (v === 'alertas') return f.alertas.length;
+    if (v === 'cambian') return f.nuevoEdit && f.nuevoEdit !== f.actual;
+    return true;
+  });
+}
+
+function render() {
+  const filas = visibles();
+  $('tbody').innerHTML = filas.map(f => {
+    const dif = (f.nuevoEdit && f.actual) ? f.nuevoEdit - f.actual : null;
+    const pct = dif !== null ? (dif / f.actual * 100) : null;
+    const bloq = f.alertas.some(a => a.startsWith('ML no deja') || a.startsWith('ML no respondió'));
+    const cls = bloq ? 'bloq' : (f.alertas.length ? 'alerta' : '') + (f.nuevoEdit !== f.original ? ' editado' : '');
+    return '<tr class="' + cls + '"><td><input type="checkbox" class="form-check-input" ' + (f.marcada ? 'checked' : '') + (f.nuevoEdit ? '' : ' disabled') +
+      ' onchange="FILAS[' + f.i + '].marcada=this.checked;contar()"></td>' +
+      '<td><strong>' + esc(f.sku) + '</strong></td>' +
+      '<td><a href="https://articulo.mercadolibre.com.ar/' + esc(f.mla_id.replace('MLA', 'MLA-')) + '" target="_blank" rel="noopener">' + esc(f.mla_id) + '</a>' +
+      (f.status && f.status !== 'active' ? ' <span class="badge bg-secondary">' + esc(f.status) + '</span>' : '') +
+      (f.almohada ? ' <span class="badge bg-info text-dark">+almohada</span>' : '') +
+      '<div class="text-muted text-truncate" style="max-width:330px;" title="' + esc(f.titulo) + '">' + esc(f.titulo) + '</div></td>' +
+      '<td>' + esc(f.cuotas) + '</td><td class="text-end">' + fmt(f.actual) + '</td>' +
+      '<td class="text-end">' + (f.nuevoEdit || f.original ? '<input class="precio" value="' + (f.nuevoEdit || '') + '" onchange="editar(' + f.i + ', this.value)">' : '—') + '</td>' +
+      '<td class="text-end ' + (dif < 0 ? 'text-danger' : '') + '">' + (dif === null ? '' : (dif > 0 ? '+' : '') + fmt(dif).replace('$-', '-$')) + '</td>' +
+      '<td class="text-end ' + (pct < 0 ? 'text-danger' : '') + '">' + (pct === null ? '' : (pct > 0 ? '+' : '') + pct.toFixed(1) + '%') + '</td>' +
+      '<td class="small">' + f.alertas.map(esc).join('<br>') + '</td></tr>';
+  }).join('') || '<tr><td colspan="9" class="text-muted text-center">Nada para mostrar</td></tr>';
+  contar();
+}
+
+function editar(i, v) {
+  const n = Math.round(num(v));
+  FILAS[i].nuevoEdit = n || null;
+  FILAS[i].marcada = !!n && n !== FILAS[i].actual;
+  render();
+}
+
+function tildar(si) {
+  visibles().forEach(f => { if (f.nuevoEdit) f.marcada = si; });
+  render();
+}
+
+function seleccion() { return FILAS.filter(f => f.marcada && f.nuevoEdit && f.nuevoEdit !== f.actual); }
+
+function contar() {
+  const s = seleccion(), alertas = s.filter(f => f.alertas.length).length;
+  $('btnAplicar').disabled = !s.length;
+  $('btnAplicar').innerHTML = '<i class="bi bi-cloud-upload"></i> Aplicar ' + s.length + ' cambio' + (s.length === 1 ? '' : 's') + ' en ML' +
+    (alertas ? ' <span class="badge bg-warning text-dark">' + alertas + ' con alerta</span>' : '');
+}
+
+function aplicar() {
+  const s = seleccion();
+  const alertas = s.filter(f => f.alertas.length).length, editados = s.filter(f => f.nuevoEdit !== f.original).length;
+  let msg = '¿Cambiar el precio de ' + s.length + ' publicaciones en Mercado Libre?';
+  if (alertas) msg += '\n\n⚠️ ' + alertas + ' tienen alertas (bajas o fuera de rango).';
+  if (editados) msg += '\n✏️ ' + editados + ' con precio corregido a mano.';
+  msg += '\n\nCorre en segundo plano; se puede cerrar la página.';
+  if (!confirm(msg)) return;
+  $('btnAplicar').disabled = true;
+  fetch('/admin/bot-precios/masivo/aplicar', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({job: JOB, cambios: s.map(f => ({mla_id: f.mla_id, nuevo: f.nuevoEdit}))})})
+    .then(r => r.json()).then(d => {
+      if (!d.ok) { alert(d.error || 'Error'); contar(); return; }
+      $('revision').style.display = 'none';
+      seguir();
+    }).catch(() => { alert('Error de conexión'); contar(); });
+}
+
+function mostrarAplicacion(j) {
+  const a = j.aplicacion || {};
+  const pct = a.total ? Math.round(100 * a.hechos / a.total) : 0;
+  let h = '<div class="alert ' + (j.estado === 'aplicado' ? (a.fallidos ? 'alert-warning' : 'alert-success') : 'alert-info') + ' mb-2">' +
+    (j.estado === 'aplicado' ? '✅ Terminado: ' : '⏳ Aplicando en ML… ') + a.hechos + ' / ' + a.total +
+    ' · <strong>' + (a.ok || 0) + ' OK</strong>' + (a.fallidos ? ' · <strong class="text-danger">' + a.fallidos + ' fallidos</strong>' : '') +
+    (j.estado === 'aplicando' ? '<div class="progress mt-2" style="height:6px;"><div class="progress-bar" style="width:' + pct + '%"></div></div>' : '') + '</div>';
+  if ((a.errores || []).length) {
+    h += '<table class="table table-sm mas-tabla"><tr class="table-light"><th>SKU</th><th>MLA</th><th>Precio</th><th>HTTP</th><th>Motivo de ML</th></tr>' +
+      a.errores.map(e => '<tr><td>' + esc(e.sku) + '</td><td>' + esc(e.mla_id) + '</td><td>' + fmt(e.nuevo) + '</td><td>' + esc(e.http) + '</td><td>' + esc(e.mensaje) + '</td></tr>').join('') + '</table>';
+  }
+  $('estado').innerHTML = h;
+}
+
+function descargarCsv() {
+  const filas = [['SKU', 'MLA', 'Titulo', 'Estado', 'Cuotas', 'Almohada', 'Actual', 'Nuevo', 'Dif', 'Pct', 'Tildada', 'Alertas']].concat(
+    FILAS.map(f => [f.sku, f.mla_id, f.titulo, f.status, f.cuotas, f.almohada ? 'si' : '', f.actual || '', f.nuevoEdit || '',
+      (f.nuevoEdit && f.actual) ? f.nuevoEdit - f.actual : '', (f.nuevoEdit && f.actual) ? ((f.nuevoEdit - f.actual) / f.actual * 100).toFixed(1) : '',
+      f.marcada ? 'si' : '', f.alertas.join(' | ')]));
+  const csv = '﻿' + filas.map(r => r.map(c => '"' + String(c).replace(/"/g, '""') + '"').join(';')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
+  a.download = 'revision_precios_ml.csv';
+  a.click();
+}
+
+// Al entrar, retomar la última corrida (si está calculando, en revisión o aplicándose).
+{% if ultimo_job %}JOB = '{{ ultimo_job }}'; seguir();{% endif %}
+</script>
+{% endblock %}

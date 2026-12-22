@@ -679,3 +679,350 @@ def bot_precios_confirmar():
         return jsonify({"error": "No hay cambios"}), 400
     result = tool_actualizar(cambios)
     return jsonify(result)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# CAMBIO MASIVO (sin chat): cargar recargos una vez → calcular en segundo plano →
+# revisar en una tabla → aplicar en ML en segundo plano.
+# Mismo cálculo que el bot (_calc_prices → app._get_precio_costos_sku) y mismo log
+# (_log_cambio). El estado de cada corrida vive en un JSON en data/ porque Gunicorn
+# tiene varios workers y la memoria no se comparte entre ellos.
+# ══════════════════════════════════════════════════════════════════════════════
+import threading
+import time
+import uuid
+from datetime import datetime
+
+_MAS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'bot_precios_masivo')
+_MAS_ANCHOS = ['80', '90', '100', '120', '140', '150', '160', '180', '190', '200']
+_MAS_ATTRS = ('id,title,price,available_quantity,status,sub_status,listing_type_id,'
+              'sale_terms,catalog_listing,item_relations')
+_mas_lock = threading.Lock()
+
+
+def _mas_path(nombre):
+    os.makedirs(_MAS_DIR, exist_ok=True)
+    return os.path.join(_MAS_DIR, nombre)
+
+
+def _mas_guardar(job):
+    """Escritura atómica (tmp + rename): otro worker nunca lee un JSON a medias."""
+    job['actualizado'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    p = _mas_path(f"job_{job['id']}.json")
+    tmp = p + f'.{os.getpid()}.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(job, f, ensure_ascii=False, default=str)
+    os.replace(tmp, p)
+
+
+def _mas_leer(job_id):
+    if not re.fullmatch(r'[0-9a-f]{12}', job_id or ''):
+        return None
+    try:
+        with open(_mas_path(f'job_{job_id}.json'), encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def _mas_ultimo_job():
+    try:
+        js = [f for f in os.listdir(_MAS_DIR) if f.startswith('job_') and f.endswith('.json')]
+    except Exception:
+        return None
+    if not js:
+        return None
+    js.sort(key=lambda f: os.path.getmtime(os.path.join(_MAS_DIR, f)), reverse=True)
+    return js[0][4:-5]
+
+
+def _mas_recargos():
+    try:
+        with open(_mas_path('recargos.json'), encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return {'flex': {}, 'almohada': 0, 'skus': '', 'umbral': 20, 'pausadas': True}
+
+
+def _mas_num(v):
+    """Número de un input: 25000 / '25.000' / '$25.000' → 25000. Los números (JSON) pasan tal cual."""
+    if isinstance(v, (int, float)):
+        return max(0.0, float(v))
+    try:
+        return max(0.0, float(str(v).replace('.', '').replace(',', '.').replace('$', '').strip() or 0))
+    except Exception:
+        return 0.0
+
+
+def _mas_ml_get(mla_id, token):
+    """GET de una publi con reintento ante 429 (no gastar el límite de golpe)."""
+    for intento in range(4):
+        try:
+            r = requests.get(f'https://api.mercadolibre.com/items/{mla_id}',
+                             headers={'Authorization': f'Bearer {token}'},
+                             params={'attributes': _MAS_ATTRS}, timeout=10)
+            if r.status_code == 429:
+                time.sleep(3 * (intento + 1))
+                continue
+            return r.json() if r.status_code == 200 else None
+        except Exception:
+            time.sleep(1)
+    return None
+
+
+def _mas_ml_put(mla_id, precio, token):
+    """PUT del precio. Devuelve (ok, http, mensaje de ML si falló)."""
+    err = 'sin respuesta'
+    for intento in range(3):
+        try:
+            r = requests.put(f'https://api.mercadolibre.com/items/{mla_id}',
+                             headers={'Authorization': f'Bearer {token}',
+                                      'Content-Type': 'application/json'},
+                             json={'price': int(precio)}, timeout=15)
+            if r.status_code == 429:
+                time.sleep(5 * (intento + 1))
+                continue
+            if r.status_code == 200:
+                return True, 200, ''
+            try:
+                b = r.json()
+                causas = '; '.join((c.get('message') or c.get('code') or '') for c in (b.get('cause') or [])
+                                   if isinstance(c, dict))
+                msg = causas or b.get('message') or b.get('error') or ''
+            except Exception:
+                msg = r.text[:200]
+            return False, r.status_code, str(msg)[:300]
+        except Exception as e:
+            err = str(e)[:200]
+            time.sleep(2)
+    return False, 0, err
+
+
+def _mas_filtrar_skus(pares, filtro):
+    """pares: [(sku, mla)]. filtro vacío = colchones y sommiers (C*/S*)."""
+    toks = [t.strip().upper() for t in re.split(r'[\s,;]+', filtro or '') if t.strip()]
+    out = []
+    for sku, mla in pares:
+        s = (sku or '').upper()
+        if toks:
+            if any(s == t or s.startswith(t) for t in toks):
+                out.append((sku, mla))
+        elif s[:1] in ('C', 'S'):
+            out.append((sku, mla))
+    return out
+
+
+def _mas_calcular(job_id):
+    job = _mas_leer(job_id)
+    try:
+        import app as APP   # lazy: evita el import circular
+        p = job['params']
+        flex = {k: _mas_num(v) for k, v in (p.get('flex') or {}).items()}
+        alm_unit = _mas_num(p.get('almohada'))
+        umbral = float(p.get('umbral') or 20)
+
+        pares = [(r['sku'], r['mla_id']) for r in
+                 _query("SELECT sku, mla_id FROM sku_mla_mapeo WHERE activo=TRUE ORDER BY sku, mla_id")]
+        pares = _mas_filtrar_skus(pares, p.get('skus'))
+        job['total'] = len(pares)
+        job['fase'] = 'Leyendo publicaciones en ML'
+        _mas_guardar(job)
+
+        token = APP.cargar_ml_token()   # renueva si está vencido
+        datos, hechos = {}, 0
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            futs = {ex.submit(_mas_ml_get, mla, token): mla for _, mla in pares}
+            for fu in as_completed(futs):
+                datos[futs[fu]] = fu.result()
+                hechos += 1
+                if hechos % 40 == 0:
+                    job['progreso'] = hechos
+                    _mas_guardar(job)
+        job['progreso'] = hechos
+        job['fase'] = 'Calculando precios'
+        _mas_guardar(job)
+
+        # Espejos de catálogo: ML sincroniza precio entre la publi de catálogo y su par.
+        # Igual que el bot: si en un SKU hay 2+ con igual (stock, precio) y una es de
+        # catálogo, se cambia solo esa.
+        espejos = set()
+        por_sku = {}
+        for sku, mla in pares:
+            d = datos.get(mla)
+            if d:
+                por_sku.setdefault((sku, d.get('available_quantity'), d.get('price')), []).append(d)
+        for grupo in por_sku.values():
+            cat = [d for d in grupo if d.get('catalog_listing')]
+            if len(grupo) >= 2 and cat:
+                espejos.update(d['id'] for d in grupo if d is not cat[0])
+
+        cache = {}
+
+        def precio_para(sku, con_alm):
+            k = (sku, con_alm)
+            if k not in cache:
+                ancho = str(APP._ancho_de_sku(sku))
+                cache[k] = _calc_prices(sku, flex.get(ancho, 0), alm_unit if con_alm else 0)
+            return cache[k]
+
+        filas, omitidas = [], 0
+        for sku, mla in pares:
+            d = datos.get(mla)
+            f = {'mla_id': mla, 'sku': sku, 'titulo': '', 'status': '', 'cuotas': '',
+                 'almohada': False, 'actual': None, 'nuevo': None, 'alertas': [], 'marcada': False}
+            if not d:
+                f['alertas'].append('ML no respondió')
+                filas.append(f)
+                continue
+            if mla in espejos:
+                omitidas += 1
+                continue
+            sub = d.get('sub_status') or []
+            sub = sub if isinstance(sub, list) else [sub]
+            f.update({'titulo': d.get('title') or '', 'status': d.get('status') or '',
+                      'sub_status': sub, 'cuotas': _listing_type_from_ml(d),
+                      'almohada': 'almohada' in (d.get('title') or '').lower(),
+                      'actual': d.get('price')})
+            if f['status'] == 'paused' and not p.get('pausadas', True):
+                omitidas += 1
+                continue
+            campo = _LT_TO_FIELD.get(f['cuotas'])
+            calc = precio_para(sku, f['almohada'])
+            if f['almohada'] and not alm_unit:
+                f['alertas'].append('Tiene almohada y no cargaste precio de almohada')
+            if not campo:
+                f['alertas'].append(f"Tipo de cuotas desconocido ({f['cuotas']})")
+            elif not calc or calc.get('error') or not calc.get(campo):
+                f['alertas'].append('No se pudo calcular el precio (SKU sin lista Cannon)')
+            else:
+                f['nuevo'] = int(calc[campo])
+                f['envio'] = (calc.get('desglose') or {}).get('costo_envio') or 0
+                f['costo_almohadas'] = calc.get('costo_almohadas') or 0
+            bloqueada = f['status'] in ('closed', 'inactive') or any(
+                s in ('forbidden', 'under_review', 'waiting_for_patch') for s in sub) \
+                or f['status'] == 'under_review'
+            if bloqueada:
+                f['alertas'].append('ML no deja cambiarla (' + ', '.join([f['status']] + sub) + ')')
+            if f['nuevo'] and f['actual']:
+                f['dif'] = f['nuevo'] - int(f['actual'])
+                f['pct'] = round(f['dif'] / float(f['actual']) * 100, 1)
+                fuera = abs(f['pct']) > umbral
+                if fuera:
+                    f['alertas'].append(f"Cambio fuera de rango (>{umbral:g}%)")
+                elif f['dif'] < 0:
+                    f['alertas'].append('Baja de precio')
+                f['marcada'] = bool(f['dif']) and not bloqueada and not fuera and not (
+                    f['almohada'] and not alm_unit)
+            filas.append(f)
+
+        job.update({'filas': filas, 'omitidas_espejo': omitidas, 'estado': 'listo',
+                    'fase': 'Listo para revisar', 'progreso': job.get('total')})
+        _mas_guardar(job)
+    except Exception as e:
+        job.update({'estado': 'error', 'error': str(e)[:500]})
+        _mas_guardar(job)
+
+
+def _mas_aplicar(job_id, cambios):
+    job = _mas_leer(job_id)
+    try:
+        import app as APP
+        token = APP.cargar_ml_token()
+        res = job['aplicacion']
+        for i, c in enumerate(cambios):
+            ok, http, msg = _mas_ml_put(c['mla_id'], c['nuevo'], token)
+            _log_cambio(sku=c['sku'], mla_id=c['mla_id'], titulo=c.get('titulo', '')[:255],
+                        listing_type=c.get('cuotas', ''), precio_anterior=int(c.get('actual') or 0),
+                        precio_nuevo=int(c['nuevo']), ok=ok)
+            res['hechos'] = i + 1
+            res['ok' if ok else 'fallidos'] += 1
+            if not ok:
+                res['errores'].append({'mla_id': c['mla_id'], 'sku': c['sku'], 'http': http,
+                                       'mensaje': msg, 'nuevo': c['nuevo']})
+            if (i + 1) % 10 == 0 or not ok:
+                _mas_guardar(job)
+            time.sleep(0.25)
+        res['fin'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        job['estado'] = 'aplicado'
+        _mas_guardar(job)
+    except Exception as e:
+        job['estado'] = 'error'
+        job['error'] = f'Se cortó aplicando: {str(e)[:400]}'
+        _mas_guardar(job)
+
+
+@bot_precios_bp.route('/admin/bot-precios/masivo')
+def bot_precios_masivo_page():
+    return render_template('bot_precios_masivo.html', recargos=_mas_recargos(),
+                           anchos=_MAS_ANCHOS, ultimo_job=_mas_ultimo_job() or '')
+
+
+@bot_precios_bp.route('/admin/bot-precios/masivo/calcular', methods=['POST'])
+def bot_precios_masivo_calcular():
+    body = request.get_json(silent=True) or {}
+    params = {'flex': {a: _mas_num((body.get('flex') or {}).get(a)) for a in _MAS_ANCHOS},
+              'almohada': _mas_num(body.get('almohada')),
+              'skus': str(body.get('skus') or '')[:500],
+              'umbral': min(100.0, max(1.0, _mas_num(body.get('umbral')) or 20)),
+              'pausadas': bool(body.get('pausadas', True))}
+    with open(_mas_path('recargos.json'), 'w', encoding='utf-8') as f:
+        json.dump(params, f, ensure_ascii=False)
+    try:
+        from flask_login import current_user
+        usuario = getattr(current_user, 'username', '') or ''
+    except Exception:
+        usuario = ''
+    job = {'id': uuid.uuid4().hex[:12], 'estado': 'calculando', 'fase': 'Arrancando',
+           'progreso': 0, 'total': 0, 'params': params, 'usuario': usuario,
+           'creado': datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+    _mas_guardar(job)
+    threading.Thread(target=_mas_calcular, args=(job['id'],), daemon=True).start()
+    return jsonify({'ok': True, 'job': job['id']})
+
+
+@bot_precios_bp.route('/admin/bot-precios/masivo/job/<job_id>')
+def bot_precios_masivo_job(job_id):
+    job = _mas_leer(job_id)
+    if not job:
+        return jsonify({'ok': False, 'error': 'Corrida no encontrada'}), 404
+    if not request.args.get('filas'):
+        job.pop('filas', None)
+    return jsonify({'ok': True, 'job': job})
+
+
+@bot_precios_bp.route('/admin/bot-precios/masivo/aplicar', methods=['POST'])
+def bot_precios_masivo_aplicar():
+    """Aplica en ML solo las publis tildadas en la revisión, con el precio que quedó
+    en la tabla (se puede corregir a mano). El precio anterior sale de la revisión."""
+    body = request.get_json(silent=True) or {}
+    with _mas_lock:
+        job = _mas_leer(body.get('job'))
+        if not job:
+            return jsonify({'ok': False, 'error': 'Corrida no encontrada'}), 404
+        if job.get('estado') != 'listo':
+            return jsonify({'ok': False, 'error': f"La corrida está '{job.get('estado')}': "
+                                                  'ya se aplicó o no terminó de calcular'}), 409
+        por_mla = {f['mla_id']: f for f in job.get('filas') or []}
+        cambios = []
+        for c in body.get('cambios') or []:
+            f = por_mla.get(str(c.get('mla_id')))
+            try:
+                nuevo = int(round(float(c.get('nuevo'))))
+            except Exception:
+                nuevo = 0
+            if not f or nuevo < 1000:
+                return jsonify({'ok': False, 'error': f"Cambio inválido: {c}"}), 400
+            if f.get('actual') and int(f['actual']) == nuevo:
+                continue
+            cambios.append({'mla_id': f['mla_id'], 'sku': f['sku'], 'titulo': f.get('titulo', ''),
+                            'cuotas': f.get('cuotas', ''), 'actual': f.get('actual'), 'nuevo': nuevo,
+                            'editado': f.get('nuevo') != nuevo})
+        if not cambios:
+            return jsonify({'ok': False, 'error': 'No hay cambios tildados'}), 400
+        job['estado'] = 'aplicando'
+        job['aplicacion'] = {'total': len(cambios), 'hechos': 0, 'ok': 0, 'fallidos': 0,
+                             'errores': [], 'inicio': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                             'cambios': cambios}
+        _mas_guardar(job)
+    threading.Thread(target=_mas_aplicar, args=(job['id'], cambios), daemon=True).start()
+    return jsonify({'ok': True, 'total': len(cambios)})

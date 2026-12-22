@@ -271,6 +271,11 @@
             <i class="bi bi-robot"></i> Bot de Precios ML
         </a>
     </li>
+    <li class="nav-item">
+        <a class="nav-link {% if request.endpoint == 'bot_precios.bot_precios_masivo_page' %}active{% endif %}" href="/admin/bot-precios/masivo">
+            <i class="bi bi-lightning-charge"></i> Precios ML masivo
+        </a>
+    </li>
     {% endif %}
     {% if puede('competencia') %}
     <li class="nav-item">

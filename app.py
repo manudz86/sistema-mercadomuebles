@@ -20773,6 +20773,25 @@ if __name__ == '__main__':
 # MÓDULO COSTOS — CALCULADORA DE PRECIOS CANNON
 # ============================================================================
 
+_ANCHOS_CM = (80, 90, 100, 120, 140, 150, 160, 180, 190, 200)
+
+
+def _ancho_de_sku(sku):
+    """Ancho en cm del SKU: CDOP140 → 140, CPR14020 → 140 (el 20 es la altura),
+    SEXP90190 → 90 (90x190), CTR80Z → 80. 0 si no se reconoce.
+    Antes se tomaban los 3 últimos dígitos y CPR14020 daba 20 (1 almohada en vez de 2)."""
+    import re   # app.py no importa re a nivel módulo
+    s = re.sub(r'[^0-9A-Z]', '', str(sku or '').upper()).rstrip('Z')
+    m = re.search(r'(\d+)$', s)
+    if not m:
+        return 0
+    d = m.group(1)
+    for n in (3, 2):
+        if len(d) >= n and int(d[:n]) in _ANCHOS_CM:
+            return int(d[:n])
+    return 0
+
+
 def _get_precio_costos_sku(sku, porcentajes_ml=None, recargo_flex=0, recargo_almohada_unit=0):
     """
     Retorna el precio calculado por costos para un SKU dado.
@@ -20907,7 +20926,7 @@ def _get_precio_costos_sku(sku, porcentajes_ml=None, recargo_flex=0, recargo_alm
         # lleva Flex (cualquier ancho); Compac, Z, bases y almohadas no llevan envío.
         es_z = sku.endswith('Z')
         sku_base_num = sku_buscar[:-1] if sku_buscar.endswith('Z') else sku_buscar
-        ancho = int(sku_base_num[-3:]) if sku_base_num[-3:].isdigit() else 0
+        ancho = _ancho_de_sku(sku_base_num)
         if es_z or clave in ('bases', 'almohadas', 'compac'):
             costo_envio = 0
         elif float(recargo_flex) > 0:
