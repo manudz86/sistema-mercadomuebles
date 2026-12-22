@@ -30,8 +30,9 @@
 {% macro venta_links(venta) %}
 {%- set _zn = zn_envio(venta.numero_venta) if zn_envio is defined else None -%}
 {%- set _oid = ml_orden(venta.numero_venta) if ml_orden is defined else None -%}
-{%- if _zn or _oid -%}
 <span class="venta-links text-nowrap ms-1" style="font-size:0.8rem;">
+    <a href="{{ url_for('venta_detalle', venta_id=venta.id) }}" class="text-decoration-none"
+       onclick="return verVentaDetalle({{ venta.id }}, event)" title="Ver todo de esta venta">👁</a>
     {%- if _zn %}
     {%- set _tr = _zn.tracking_url or _zn.tracking_ext_url %}
     {%- if _tr %}
@@ -52,5 +53,77 @@
     </a>
     {%- endif %}
 </span>
-{%- endif -%}
+{% endmacro %}
+
+{# Quiénes pueden retirar (comprador, titular de la tarjeta si es otro, autorizado declarado):
+   misma lista que la orden de retiro PDF (_autorizados_retiro en app.py). #}
+{% macro retiro_autorizados(venta) %}
+{%- set _aut = autorizados_retiro(venta) if autorizados_retiro is defined else [] -%}
+{%- if _aut %}
+<div class="mt-1 text-start" style="font-size:0.72rem;line-height:1.35;">
+    <span class="text-muted">Pueden retirar:</span>
+    {%- for rol, nom, dni in _aut %}
+    <div title="{{ rol }}">{{ '🛒' if rol == 'Comprador' else '💳' if rol.startswith('Titular') else '✅' }} {{ nom }}{% if dni %} <span class="text-muted">DNI {{ dni }}</span>{% endif %}</div>
+    {%- endfor %}
+</div>
+{%- endif %}
+{% endmacro %}
+
+{# Popup del 👁 (una vez por página). Carga /ventas/<id>/detalle?parcial=1. #}
+{% macro venta_detalle_modal() %}
+<div class="modal fade" id="modalVentaDetalle" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header py-2">
+        <h6 class="modal-title">👁 Detalle de la venta</h6>
+        <a id="vdNuevaVentana" href="#" target="_blank" rel="noopener" class="btn btn-sm btn-outline-secondary ms-auto me-2">↗ Abrir en ventana aparte</a>
+        <button type="button" class="btn-close ms-0" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+      </div>
+      <div class="modal-body" id="vdCuerpo"></div>
+    </div>
+  </div>
+</div>
+<script>
+function verVentaDetalle(id, ev) {
+  if (ev && (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button === 1)) return true;  // pestaña nueva
+  const url = '/ventas/' + id + '/detalle';
+  const cuerpo = document.getElementById('vdCuerpo');
+  document.getElementById('vdNuevaVentana').href = url;
+  cuerpo.innerHTML = '<div class="text-center text-muted py-5">Cargando…</div>';
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('modalVentaDetalle')).show();
+  fetch(url + '?parcial=1', {credentials: 'same-origin'})
+    .then(r => r.text().then(t => ({ok: r.ok, t})))
+    .then(({ok, t}) => { cuerpo.innerHTML = ok ? t : '<div class="alert alert-danger">No se pudo cargar la venta.</div>' + t; })
+    .catch(() => { cuerpo.innerHTML = '<div class="alert alert-danger">Error de conexión.</div>'; });
+  return false;
+}
+function ventaDetalleVivo(id, btn) {
+  const box = document.getElementById('vd-vivo-' + id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  const fila = (k, v) => (v === null || v === undefined || v === '') ? '' : '<tr><th class="text-muted fw-normal pe-3">' + k + '</th><td>' + esc(v) + '</td></tr>';
+  btn.disabled = true; box.innerHTML = '<span class="text-muted">Consultando…</span>';
+  fetch('/ventas/' + id + '/detalle/vivo', {credentials: 'same-origin', headers: {'Accept': 'application/json'}})
+    .then(r => r.json())
+    .then(d => {
+      let h = '';
+      if (d.ml) {
+        h += '<div class="fw-semibold">Mercado Libre</div><table class="table table-sm table-borderless mb-2">';
+        h += d.ml.error ? fila('Error', d.ml.error) :
+             fila('Orden', d.ml.estado_orden) + fila('Comprador', d.ml.comprador) + fila('Envío', d.ml.envio) +
+             fila('Estado envío', [d.ml.estado_envio, d.ml.subestado].filter(Boolean).join(' / ')) +
+             fila('Modo / logística', [d.ml.modo, d.ml.logistica].filter(Boolean).join(' / ')) +
+             fila('Tracking', d.ml.tracking) + fila('Destino', d.ml.destino) + fila('Recibe', d.ml.receptor) +
+             (d.ml.http && d.ml.http !== 200 ? fila('HTTP', d.ml.http) : '');
+        h += '</table>';
+      }
+      (d.atene || []).forEach(a => {
+        h += '<div class="fw-semibold">Atené' + (a.orden ? ' — orden ' + esc(a.orden) : '') + '</div><table class="table table-sm table-borderless mb-2">' +
+             (a.error ? fila('Error', a.error) : fila('Estado', a.estado) + fila('Etapa', a.subestado) + fila('Servicio', a.servicio)) + '</table>';
+      });
+      box.innerHTML = h || (d.error ? '<div class="text-danger">' + esc(d.error) + '</div>' : '<span class="text-muted">Nada para mostrar.</span>');
+    })
+    .catch(() => { box.innerHTML = '<div class="text-danger">Error de conexión.</div>'; })
+    .finally(() => { btn.disabled = false; });
+}
+</script>
 {% endmacro %}

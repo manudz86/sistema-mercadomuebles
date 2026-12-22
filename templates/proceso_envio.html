@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_ml_seguimiento.html" import ml_seguimiento %}
-{% from "_venta_links.html" import venta_links, banner_mensajes with context %}
+{% from "_venta_links.html" import venta_links, banner_mensajes, retiro_autorizados, venta_detalle_modal with context %}
 {# ── MACRO: bloque observaciones ME2 con tracking ── #}
 {% macro obs_me2(venta) %}
 {% if venta.canal == 'tienda_web' and venta.metodo_envio == 'ME2' and venta.notas %}
@@ -399,6 +399,7 @@
                     {% if venta.tipo_entrega in ['retiro', 'Retiro'] or not venta.metodo_envio %}
                         <strong>Retiro</strong>
                         <br><small class="text-info">🔷 Depósito</small>
+                        {{ retiro_autorizados(venta) }}
                     {% else %}
                         <strong>Envío</strong>
                         <br><span class="badge bg-secondary">{{ venta.metodo_envio }}</span>
@@ -587,6 +588,7 @@
             <div class="d-flex flex-wrap gap-2 mb-2" style="font-size:0.8rem;">
                 {% if venta.tipo_entrega in ['retiro', 'Retiro'] or not venta.metodo_envio %}
                     <span class="badge bg-info text-dark">🔷 Retiro depósito</span>
+                    {{ retiro_autorizados(venta) }}
                 {% else %}
                     <span class="badge bg-secondary">{{ venta.metodo_envio }}</span>
                     {% if venta.zona_envio %}<span class="badge bg-light text-dark border ms-1">{{ venta.zona_envio }}</span>{% endif %}
@@ -986,5 +988,6 @@ function guardarTrid(ventaId) {
 
 </script>
 {% include "_fecha_entrega.html" %}
+{{ venta_detalle_modal() }}
 
 {% endblock %}

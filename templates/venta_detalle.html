@@ -1,2 +1,9 @@
 {% extends "base.html" %}
-{% block content %}<h2>Página en construcción: venta_detalle</h2>{% endblock %}
+{% from "_venta_links.html" import venta_detalle_modal with context %}
+{% block title %}{{ venta.numero_venta }} — Detalle{% endblock %}
+{% block content %}
+<div class="container-fluid py-3" style="max-width:1200px;">
+  {% include "_venta_detalle_cuerpo.html" %}
+</div>
+{{ venta_detalle_modal() }}
+{% endblock %}

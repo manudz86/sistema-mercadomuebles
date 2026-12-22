@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_ml_seguimiento.html" import ml_seguimiento %}
-{% from "_venta_links.html" import venta_links, banner_mensajes with context %}
+{% from "_venta_links.html" import venta_links, banner_mensajes, retiro_autorizados, venta_detalle_modal with context %}
 {# ── MACRO: bloque observaciones tienda web ── #}
 {% macro obs_me2(venta) %}
 {% if venta.canal == 'tienda_web' and venta.notas %}
@@ -586,7 +586,7 @@
                     {% if venta.tipo_entrega in ['retiro', 'Retiro'] or not venta.metodo_envio %}
                         <strong>Retiro</strong>
                         <br><small class="text-info">🔷 Depósito</small>
-                        <br>
+                        {{ retiro_autorizados(venta) }}
                         <a href="{{ url_for('orden_retiro_pdf', venta_id=venta.id) }}" target="_blank"
                            class="btn btn-outline-secondary btn-sm mt-1" title="Generar orden de retiro PDF">
                             🖨️ Orden
@@ -870,6 +870,7 @@
                         <span class="badge bg-info text-dark">🔷 Retiro depósito</span>
                         <a href="{{ url_for('orden_retiro_pdf', venta_id=venta.id) }}" target="_blank"
                            class="badge bg-secondary text-white text-decoration-none ms-1">🖨️ Orden</a>
+                        {{ retiro_autorizados(venta) }}
                     {% else %}
                         <span class="badge bg-secondary">{{ venta.metodo_envio }}</span>
                         {% if venta.canal != 'Mercado Libre' %}
@@ -1973,5 +1974,6 @@ function guardarTrid(ventaId) {
   </div>
 </div>
 {% include "_fecha_entrega.html" %}
+{{ venta_detalle_modal() }}
 
 {% endblock %}

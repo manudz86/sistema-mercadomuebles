@@ -2131,6 +2131,66 @@ def etiquetas_ml_masivo():
     })
 
 
+def _autorizados_retiro(venta):
+    """Quiénes pueden retirar una venta: [(rol, nombre, dni)].
+
+    ClearSale solo acepta como prueba de retiro la firma del comprador, del
+    titular de la tarjeta o de un receptor declarado en la compra. Lo usan la
+    orden de retiro (PDF), los listados de ventas y el detalle (👁).
+    Si `venta` no trae las columnas de documento (los listados no las piden),
+    se leen de la base."""
+    import re as _re                      # app.py no importa re a nivel módulo
+    if not venta:
+        return []
+    if 'factura_doc_number' not in venta or 'dni_cliente' not in venta:
+        try:
+            _x = query_one('SELECT nombre_cliente, notas, dni_cliente, factura_doc_number '
+                           'FROM ventas WHERE id = %s', (venta['id'],)) or {}
+            venta = {**_x, **venta, 'dni_cliente': _x.get('dni_cliente'),
+                     'factura_doc_number': _x.get('factura_doc_number')}
+        except Exception:
+            pass
+    nombre = venta.get('nombre_cliente') or ''
+    doc_num = str(venta.get('factura_doc_number') or venta.get('dni_cliente') or '')
+    _notas_v = venta.get('notas') or ''
+
+    def _de_notas(etiqueta):
+        m = _re.search(rf'{etiqueta}:\s*([^\n]+)', _notas_v)
+        return m.group(1).strip() if m else ''
+
+    def _solo_numero(v):
+        """'DNI 5530075' -> '5530075'. Las notas guardan el tipo adelante."""
+        return _re.sub(r'^\s*(DNI|CUIT|CUIL|LC|LE|PAS|PASAPORTE)\s+', '',
+                       str(v or ''), flags=_re.I).strip()
+
+    autorizados = []
+    if nombre:
+        autorizados.append(('Comprador', nombre, _solo_numero(doc_num)))
+    _tit = _de_notas('Titular')
+    # El titular solo se lista aparte si es OTRA persona. La tarjeta suele
+    # traer el nombre incompleto ('Francisco Gutnisky' por 'Francisco Alberto
+    # Gutnisky'), asi que se compara como lo hace clearsale: si un nombre
+    # contiene al otro, es el mismo y no se repite la linea.
+    if _tit:
+        try:
+            import clearsale as _cs
+            _es_otro = not _cs._mismo_nombre(_tit, nombre)
+        except Exception:
+            _es_otro = _tit.strip().lower() != (nombre or '').strip().lower()
+        if _es_otro:
+            autorizados.append(('Titular de la tarjeta', _tit,
+                                _solo_numero(_de_notas('Doc titular'))))
+    _ret = _de_notas('RETIRA')
+    if _ret:
+        _m = _re.match(r'(.+?)\s*\(DNI\s*([\d]+)\)', _ret)
+        autorizados.append(('Autorizado por el comprador',
+                            _m.group(1) if _m else _ret, _m.group(2) if _m else ''))
+    return autorizados
+
+
+app.jinja_env.globals['autorizados_retiro'] = _autorizados_retiro
+
+
 @app.route('/ventas/activas/<int:venta_id>/orden-retiro')
 @login_required
 def orden_retiro_pdf(venta_id):
@@ -2178,43 +2238,10 @@ def orden_retiro_pdf(venta_id):
     elif venta.get('dni_cliente'):
         doc_num = str(venta['dni_cliente'])
 
-    # Quiénes pueden retirar. ClearSale solo acepta como prueba de retiro la
-    # firma del comprador, del titular de la tarjeta o de un receptor que se
-    # haya declarado en la compra. Los tres se imprimen para que en el
-    # depósito sepan contra quién pedir el DNI, sin tener que consultar.
-    import re as _re                      # app.py no importa re a nivel módulo
-    _notas_v = venta.get('notas') or ''
-    def _de_notas(etiqueta):
-        m = _re.search(rf'{etiqueta}:\s*([^\n]+)', _notas_v)
-        return m.group(1).strip() if m else ''
-
-    def _solo_numero(v):
-        """'DNI 5530075' -> '5530075'. Las notas guardan el tipo adelante."""
-        return _re.sub(r'^\s*(DNI|CUIT|CUIL|LC|LE|PAS|PASAPORTE)\s+', '',
-                       str(v or ''), flags=_re.I).strip()
-
-    autorizados = []
-    if nombre:
-        autorizados.append(('Comprador', nombre, _solo_numero(doc_num)))
-    _tit = _de_notas('Titular')
-    # El titular solo se lista aparte si es OTRA persona. La tarjeta suele
-    # traer el nombre incompleto ('Francisco Gutnisky' por 'Francisco Alberto
-    # Gutnisky'), asi que se compara como lo hace clearsale: si un nombre
-    # contiene al otro, es el mismo y no se repite la linea.
-    if _tit:
-        try:
-            import clearsale as _cs
-            _es_otro = not _cs._mismo_nombre(_tit, nombre)
-        except Exception:
-            _es_otro = _tit.strip().lower() != (nombre or '').strip().lower()
-        if _es_otro:
-            autorizados.append(('Titular de la tarjeta', _tit,
-                                _solo_numero(_de_notas('Doc titular'))))
-    _ret = _de_notas('RETIRA')
-    if _ret:
-        _m = _re.match(r'(.+?)\s*\(DNI\s*([\d]+)\)', _ret)
-        autorizados.append(('Autorizado por el comprador',
-                            _m.group(1) if _m else _ret, _m.group(2) if _m else ''))
+    # Quiénes pueden retirar (comprador, titular de la tarjeta si es otro,
+    # autorizado declarado). Se imprimen para que en el depósito sepan contra
+    # quién pedir el DNI, sin tener que consultar.
+    autorizados = _autorizados_retiro(venta)
 
     fecha_hoy = date.today().strftime('%d/%m/%Y')
 
@@ -2448,6 +2475,120 @@ def orden_retiro_pdf(venta_id):
     nombre_archivo = f'orden_retiro_{venta_id}_{fecha_hoy.replace("/", "-")}.pdf'
     response.headers['Content-Disposition'] = f'inline; filename={nombre_archivo}'
     return response
+
+
+@app.route('/ventas/<int:venta_id>/detalle')
+@login_required
+def venta_detalle(venta_id):
+    """👁 Todo lo que el sistema tiene de una venta (solo lectura). Con ?parcial=1
+    devuelve solo el cuerpo, para el popup de los listados."""
+    venta = query_one('SELECT * FROM ventas WHERE id = %s', (venta_id,))
+    if not venta:
+        return ('<div class="alert alert-warning m-3">Venta no encontrada</div>', 404)
+
+    def _q(sql, params):
+        try:
+            return query_db(sql, params) or []
+        except Exception as e:   # una tabla que falta no tira abajo el detalle
+            print(f'[venta_detalle] {e}')
+            return []
+
+    items = _q('''SELECT iv.sku, iv.cantidad, iv.precio_unitario,
+                         COALESCE(pb.nombre, pc.nombre, iv.sku) AS nombre_producto
+                  FROM items_venta iv
+                  LEFT JOIN productos_base pb ON iv.sku = pb.sku
+                  LEFT JOIN productos_compuestos pc ON iv.sku = pc.sku
+                  WHERE iv.venta_id = %s ORDER BY iv.id''', (venta_id,))
+    notas_kv, notas_libres = [], []
+    for l in (venta.get('notas') or '').replace('\\n', '\n').split('\n'):
+        l = l.strip()
+        if not l:
+            continue
+        k, sep, v = l.partition(':')
+        if sep and k and len(k) <= 25 and not k.startswith('http'):
+            notas_kv.append((k.strip(), v.strip()))
+        else:
+            notas_libres.append(l)
+    _kv = dict(notas_kv)
+    nv = venta.get('numero_venta') or ''
+    pw = _q('''SELECT payment_id, site_transaction_id, fecha, amount, installments, status_es,
+                      motivo, card_brand, bin, last4
+               FROM payway_intentos WHERE payment_id = %s OR site_transaction_id = %s
+               ORDER BY fecha''',
+            (_kv.get('PWID') or 0, _kv.get('OP_PAYWAY') or '-'))
+    atene = _q('''SELECT ambiente, sale_number, atene_order_id, servicio, origen, bultos, precio,
+                         estado_atene, estado_ml, error, creado, ultimo_sync, usuario
+                  FROM atene_envios WHERE venta_id = %s ORDER BY id''', (venta_id,))
+    zipnova = _q('''SELECT zipnova_id, guia, status_name, carrier, tracking_url, tracking_ext_url,
+                           creado_at, last_status_at
+                    FROM zipnova_envios WHERE numero_venta = %s ORDER BY creado_at''', (nv,))
+    viajes = _q('''SELECT vp.viaje_id, vp.orden_entrega, vp.notas
+                   FROM viaje_paradas vp WHERE vp.venta_id = %s''', (venta_id,))
+    logs = _q('''SELECT timestamp, modulo, accion, detalle, usuario
+                 FROM sistema_logs WHERE venta_id = %s ORDER BY timestamp DESC LIMIT 60''',
+              (venta_id,))
+    es_retiro = (venta.get('tipo_entrega') or '').lower() == 'retiro' or not venta.get('metodo_envio')
+    ctx = dict(venta=venta, items=items, notas_kv=notas_kv, notas_libres=notas_libres,
+               pw=pw, atene=atene, zipnova=zipnova, viajes=viajes, logs=logs,
+               autorizados=_autorizados_retiro(venta) if es_retiro else [],
+               es_retiro=es_retiro)
+    if request.args.get('parcial'):
+        return render_template('_venta_detalle_cuerpo.html', **ctx)
+    return render_template('venta_detalle.html', **ctx)
+
+
+@app.route('/ventas/<int:venta_id>/detalle/vivo')
+@login_required
+def venta_detalle_vivo(venta_id):
+    """👁 Consulta en el momento (solo GET): orden y envío en ML, orden en Atené."""
+    venta = query_one('SELECT id, numero_venta FROM ventas WHERE id = %s', (venta_id,))
+    if not venta:
+        return jsonify({'ok': False, 'error': 'Venta no encontrada'}), 404
+    out = {'ok': True, 'ml': None, 'atene': []}
+    import re as _re
+    m = _re.match(r'^ML-(\d+)$', venta['numero_venta'] or '')
+    if m:
+        try:
+            tok = cargar_ml_token()
+            r = ml_request('get', f'https://api.mercadolibre.com/orders/{m.group(1)}', tok, max_retries=1)
+            o = r.json() if r.status_code == 200 else {}
+            ml = {'http': r.status_code, 'estado_orden': o.get('status'),
+                  'comprador': (o.get('buyer') or {}).get('nickname'),
+                  'tags': ', '.join(o.get('tags') or [])}
+            sid = (o.get('shipping') or {}).get('id')
+            if sid:
+                r2 = ml_request('get', f'https://api.mercadolibre.com/shipments/{sid}', tok, max_retries=1)
+                s = r2.json() if r2.status_code == 200 else {}
+                ra = s.get('receiver_address') or {}
+                ml.update({'envio': sid, 'estado_envio': s.get('status'),
+                           'subestado': s.get('substatus'), 'modo': s.get('mode'),
+                           'logistica': s.get('logistic_type'),
+                           'tracking': s.get('tracking_number'),
+                           'destino': ', '.join(x for x in (
+                               ra.get('address_line'), (ra.get('city') or {}).get('name'),
+                               (ra.get('state') or {}).get('name'), ra.get('zip_code')) if x),
+                           'receptor': ra.get('receiver_name')})
+            out['ml'] = ml
+        except Exception as e:
+            out['ml'] = {'error': str(e)[:200]}
+    try:
+        filas = query_db('SELECT atene_order_id FROM atene_envios WHERE venta_id = %s '
+                         'AND atene_order_id IS NOT NULL', (venta_id,)) or []
+        if filas:
+            import atene_api as _A
+            for f in filas:
+                try:
+                    o = _A.ver_orden(f['atene_order_id']).json().get('data') or {}
+                    st = o.get('status') if isinstance(o.get('status'), dict) else {'status': o.get('status')}
+                    out['atene'].append({'orden': f['atene_order_id'],
+                                         'estado': st.get('status_name') or st.get('status'),
+                                         'subestado': o.get('delivery_stage'),
+                                         'servicio': o.get('delivery_service')})
+                except Exception as e:
+                    out['atene'].append({'orden': f['atene_order_id'], 'error': str(e)[:200]})
+    except Exception as e:
+        out['atene'] = [{'error': str(e)[:200]}]
+    return jsonify(out)
 
 
 @app.route('/ventas/activas/<int:venta_id>/remito')

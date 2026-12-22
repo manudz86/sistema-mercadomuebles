@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_ml_seguimiento.html" import ml_seguimiento %}
-{% from "_venta_links.html" import venta_links, banner_mensajes with context %}
+{% from "_venta_links.html" import venta_links, banner_mensajes, venta_detalle_modal with context %}
 {# ── MACRO: bloque observaciones ME2 con tracking ── #}
 {% macro obs_me2(venta) %}
 {% if venta.canal == 'tienda_web' and venta.metodo_envio == 'ME2' and venta.notas %}
@@ -1060,5 +1060,6 @@ function guardarTrid(ventaId) {
 }
 
 </script>
+{{ venta_detalle_modal() }}
 
 {% endblock %}

@@ -1,0 +1,176 @@
+{# 👁 Detalle completo de una venta (solo lectura). Lo usan el popup de Activas / Proceso /
+   Históricas (?parcial=1) y la página /ventas/<id>/detalle. #}
+{% set v = venta %}
+{% macro fila(label, valor, fmt=None) -%}
+{%- if valor not in (None, '', 0, 0.0) and (valor|string) not in ('0.00', 'None') -%}
+<tr><th class="text-muted fw-normal pe-3" style="width:38%;white-space:nowrap;">{{ label }}</th>
+    <td>{% if fmt == 'm' %}${{ "{:,.0f}".format(valor|float) }}{% elif fmt == 'ar' %}{{ valor|hora_ar('%d/%m/%Y %H:%M') }}{% elif fmt == 'f' %}{{ valor.strftime('%d/%m/%Y %H:%M') if valor.strftime is defined else valor }}{% else %}{{ valor }}{% endif %}</td></tr>
+{%- endif -%}
+{%- endmacro %}
+<div class="venta-detalle" style="font-size:0.88rem;">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <h5 class="mb-0">{{ v.numero_venta }}</h5>
+    <span class="badge bg-secondary">{{ v.canal }}</span>
+    <span class="badge bg-{{ 'success' if v.estado_entrega == 'entregada' else 'danger' if v.estado_entrega == 'cancelada' else 'primary' if v.estado_entrega == 'en_proceso' else 'warning text-dark' }}">{{ v.estado_entrega }}</span>
+    <span class="badge bg-{{ 'success' if v.estado_pago == 'pagado' else 'warning text-dark' }}">{{ v.estado_pago }}</span>
+    {% if v.cancelada_en_ml %}<span class="badge bg-danger">Cancelada en ML</span>{% endif %}
+    {% if v.clearsale_estado %}<span class="badge bg-info text-dark">ClearSale {{ (cs_etiquetas or {}).get(v.clearsale_estado, v.clearsale_estado) }}</span>{% endif %}
+    <span class="ms-auto text-muted">id {{ v.id }}</span>
+  </div>
+
+  <div class="row g-3">
+    <div class="col-lg-6">
+      <h6 class="border-bottom pb-1">👤 Cliente</h6>
+      <table class="table table-sm table-borderless mb-2">
+        {{ fila('Nombre', v.nombre_cliente) }}{{ fila('Teléfono', v.telefono_cliente) }}
+        {{ fila('Email', v.email_cliente) }}{{ fila('DNI/CUIT', v.dni_cliente) }}
+        {{ fila('Provincia', v.provincia_cliente) }}
+      </table>
+
+      {% if es_retiro %}
+      <h6 class="border-bottom pb-1">🪪 Autorizados a retirar</h6>
+      <table class="table table-sm mb-2">
+        {% for rol, nom, dni in autorizados %}
+        <tr><td class="text-muted">{{ rol }}</td><td><strong>{{ nom }}</strong></td><td>{% if dni %}DNI {{ dni }}{% endif %}</td></tr>
+        {% else %}<tr><td class="text-muted">Sin datos</td></tr>{% endfor %}
+      </table>
+      {% endif %}
+
+      <h6 class="border-bottom pb-1">🚚 Entrega</h6>
+      <table class="table table-sm table-borderless mb-2">
+        {{ fila('Tipo', v.tipo_entrega) }}{{ fila('Método', v.metodo_envio) }}
+        {{ fila('Zona', v.zona_envio) }}{{ fila('Despacha desde', v.ubicacion_despacho) }}
+        {{ fila('Dirección', v.direccion_entrega) }}{{ fila('Responsable', v.responsable_entrega) }}
+        {{ fila('Costo flete', v.costo_flete, 'm') }}
+        {{ fila('Entrega estimada', v.fecha_entrega_estimada.strftime('%d/%m/%Y') if v.fecha_entrega_estimada else '') }}
+        {{ fila('Fecha entrega', v.fecha_entrega, 'f') }}{{ fila('Entrega real', v.fecha_entrega_real, 'f') }}
+        {{ fila('ML avisado: en camino', v.ml_despachado_at, 'ar') }}
+        {{ fila('ML avisado: en reparto', v.ml_en_reparto_at, 'ar') }}
+        {{ fila('ML avisado: entregado', v.ml_entregado_at, 'ar') }}
+        {{ fila('Error aviso ML', v.ml_aviso_error) }}
+      </table>
+
+      {% if atene %}
+      <h6 class="border-bottom pb-1">🟧 Atené</h6>
+      <table class="table table-sm mb-2" style="font-size:0.8rem;">
+        <tr class="text-muted"><th>Orden</th><th>Servicio</th><th>Bultos</th><th>Estado</th><th>Cargada</th></tr>
+        {% for a in atene %}
+        <tr><td>{{ a.atene_order_id or '—' }}{% if a.ambiente != 'prod' %} <span class="badge bg-light text-dark border">{{ a.ambiente }}</span>{% endif %}</td>
+            <td>{{ a.servicio }} · {{ a.origen }}</td><td>{{ a.bultos or '' }}</td>
+            <td>{{ a.estado_atene or '' }}{% if a.error %}<div class="text-danger">{{ a.error }}</div>{% endif %}</td>
+            <td>{{ a.creado|hora_ar('%d/%m %H:%M') }}{% if a.usuario %} · {{ a.usuario }}{% endif %}</td></tr>
+        {% endfor %}
+      </table>
+      {% endif %}
+
+      {% if zipnova %}
+      <h6 class="border-bottom pb-1">🟪 Zipnova</h6>
+      <table class="table table-sm mb-2" style="font-size:0.8rem;">
+        {% for z in zipnova %}
+        <tr><td>{{ z.zipnova_id }}</td><td>{{ z.carrier or '' }}</td><td>{{ z.guia or '' }}</td>
+            <td>{{ z.status_name or '' }}</td>
+            <td>{% set _tr = z.tracking_url or z.tracking_ext_url %}{% if _tr %}<a href="{{ _tr }}" target="_blank" rel="noopener">📍 seguimiento</a>{% endif %}</td></tr>
+        {% endfor %}
+      </table>
+      {% endif %}
+
+      {% if viajes %}
+      <h6 class="border-bottom pb-1">🛻 Viajes</h6>
+      <table class="table table-sm mb-2">
+        {% for p in viajes %}<tr><td>Viaje {{ p.viaje_id }}</td><td>parada {{ p.orden_entrega }}</td><td>{{ p.notas or '' }}</td></tr>{% endfor %}
+      </table>
+      {% endif %}
+    </div>
+
+    <div class="col-lg-6">
+      <h6 class="border-bottom pb-1">🛏️ Productos</h6>
+      <table class="table table-sm mb-2">
+        {% for it in items %}
+        <tr><td>{{ it.cantidad }}×</td><td><strong>{{ it.sku }}</strong> — {{ it.nombre_producto }}</td>
+            <td class="text-end">${{ "{:,.0f}".format((it.precio_unitario or 0)|float) }}</td></tr>
+        {% endfor %}
+      </table>
+
+      <h6 class="border-bottom pb-1">💳 Pago</h6>
+      <table class="table table-sm table-borderless mb-2">
+        {{ fila('Método', v.metodo_pago) }}{{ fila('Total', v.importe_total, 'm') }}
+        {{ fila('Abonado', v.importe_abonado, 'm') }}{{ fila('Mercado Pago', v.pago_mercadopago, 'm') }}
+        {{ fila('Efectivo', v.pago_efectivo, 'm') }}{{ fila('Transferencia', v.pago_transferencia, 'm') }}
+        {{ fila('Tarjeta', v.pago_tarjeta, 'm') }}
+        {{ fila('Comisión ML', v.costo_comision, 'm') }}{{ fila('Envío a cargo nuestro (ML)', v.costo_envio_vendedor, 'm') }}
+        {{ fila('Costo productos', v.costo_productos, 'm') }}
+      </table>
+      {% if pw %}
+      <table class="table table-sm mb-2" style="font-size:0.8rem;">
+        <tr class="text-muted"><th>Intento Payway</th><th>Monto</th><th>Cuotas</th><th>Tarjeta</th><th>Estado</th></tr>
+        {% for p in pw %}
+        <tr><td>{{ p.payment_id }}<div class="text-muted">{{ p.fecha.strftime('%d/%m %H:%M') if p.fecha else '' }}</div></td>
+            <td>${{ "{:,.0f}".format((p.amount or 0)|float) }}</td><td>{{ p.installments or '' }}</td>
+            <td>{{ p.card_brand or '' }} {{ p.bin or '' }}…{{ p.last4 or '' }}</td>
+            <td>{{ p.status_es or '' }}{% if p.motivo %} <span class="text-muted">({{ p.motivo }})</span>{% endif %}</td></tr>
+        {% endfor %}
+      </table>
+      {% endif %}
+
+      {% if v.factura_doc_number or v.factura_business_name %}
+      <h6 class="border-bottom pb-1">🧾 Facturación</h6>
+      <table class="table table-sm table-borderless mb-2">
+        {{ fila('Razón social', v.factura_business_name) }}
+        {{ fila(v.factura_doc_type or 'Documento', v.factura_doc_number) }}
+        {{ fila('Condición IVA', v.factura_taxpayer_type) }}
+        {{ fila('Domicilio', [v.factura_street, v.factura_city, v.factura_state, v.factura_zip_code]|select|join(', ')) }}
+        {{ fila('Excel de factura', v.factura_fecha_generacion, 'f') if v.factura_generada else '' }}
+      </table>
+      {% endif %}
+
+      {% if v.clearsale_estado %}
+      <h6 class="border-bottom pb-1">🛡️ ClearSale</h6>
+      <table class="table table-sm table-borderless mb-2">
+        {{ fila('Estado', (cs_etiquetas or {}).get(v.clearsale_estado, v.clearsale_estado)) }}
+        {{ fila('Score', v.clearsale_score) }}{{ fila('Pedido', v.clearsale_order_id) }}
+        {{ fila('Actualizado', v.clearsale_actualizado, 'ar') }}
+      </table>
+      {% endif %}
+
+      {% if notas_kv or notas_libres or v.notas_auto_orig %}
+      <h6 class="border-bottom pb-1">📝 Notas</h6>
+      <table class="table table-sm table-borderless mb-1">
+        {% for k, val in notas_kv %}<tr><th class="text-muted fw-normal pe-3" style="width:38%;">{{ k }}</th><td style="word-break:break-word;">{{ val }}</td></tr>{% endfor %}
+      </table>
+      {% for l in notas_libres %}<div class="text-muted" style="word-break:break-word;">{{ l }}</div>{% endfor %}
+      {% if v.notas_auto_orig and v.notas_auto_orig != v.notas %}
+      <details class="mt-1"><summary class="text-muted">Notas originales del import</summary>
+        <pre class="small mb-0" style="white-space:pre-wrap;">{{ v.notas_auto_orig }}</pre></details>
+      {% endif %}
+      {% endif %}
+
+      <h6 class="border-bottom pb-1 mt-2">🧭 Origen y registro</h6>
+      <table class="table table-sm table-borderless mb-2">
+        {{ fila('Fecha venta', v.fecha_venta, 'f') }}{{ fila('Cargada por', v.usuario_registro) }}
+        {{ fila('Auto-importada', v.auto_imported_at, 'ar') }}
+        {{ fila('Última modificación', v.fecha_modificacion, 'ar') }}
+        {{ fila('Publicación ML', v.mla_code) }}
+        {{ fila('Primer origen', v.origen_first) }}{{ fila('Último origen', v.origen_last) }}
+        {{ fila('Stock descontado', v.fecha_descuento_stock, 'f') if v.stock_descontado else '' }}
+      </table>
+    </div>
+  </div>
+
+  {% if v.numero_venta.startswith('ML-') or atene %}
+  <h6 class="border-bottom pb-1 mt-2">🔎 Consultar en vivo</h6>
+  <button type="button" class="btn btn-sm btn-outline-primary" onclick="ventaDetalleVivo({{ v.id }}, this)">
+    Ver estado actual en {% if v.numero_venta.startswith('ML-') %}ML{% if atene %} y Atené{% endif %}{% else %}Atené{% endif %}
+  </button>
+  <div id="vd-vivo-{{ v.id }}" class="mt-2"></div>
+  {% endif %}
+
+  {% if logs %}
+  <h6 class="border-bottom pb-1 mt-3">🕓 Historial</h6>
+  <table class="table table-sm" style="font-size:0.8rem;">
+    {% for l in logs %}
+    <tr><td style="white-space:nowrap;">{{ l.timestamp|hora_ar('%d/%m/%Y %H:%M') }}</td>
+        <td>{{ l.accion }}</td><td>{{ l.detalle }}</td><td class="text-muted">{{ l.usuario or '' }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+</div>
