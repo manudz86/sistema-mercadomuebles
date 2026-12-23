@@ -68,7 +68,7 @@
         <div class="text-end small text-muted">
           {% if p.atraso and p.status != 'ANSWERED' %}<span class="badge bg-danger">⏱ {{ p.atraso }}</span><br>{% endif %}
           {% if p.fecha_pregunta %}{{ p.fecha_pregunta.strftime('%d/%m/%Y %H:%M') if p.fecha_pregunta.strftime is defined else p.fecha_pregunta }}{% endif %}
-          {% if p.status == 'ANSWERED' %}<span class="badge bg-success ms-1">Respondida</span>{% else %}<span class="badge bg-warning text-dark ms-1">Pendiente</span>{% endif %}
+          {% if p.status == 'ANSWERED' %}<span class="badge bg-success ms-1">Respondida</span>{% elif p.status == 'PAUSADA' %}<span class="badge bg-secondary ms-1">⏸ Publi no activa</span>{% else %}<span class="badge bg-warning text-dark ms-1">Pendiente</span>{% endif %}
         </div>
       </div>
 

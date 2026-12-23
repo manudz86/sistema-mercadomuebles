@@ -19813,14 +19813,29 @@ def _sync_preguntas_inner(access_token=None):
     qs = _preguntas_search(access_token, 'UNANSWERED')
     vistos = set()
     nuevas = []   # (texto, producto) de las preguntas recién ingresadas → push + badge
+    # Publis no activas (pausadas, cerradas, en revisión): ML no deja responder ("Item must be active").
+    # Esas preguntas quedan en status 'PAUSADA' (ocultas) y vuelven a 'UNANSWERED' cuando la publi se reactiva.
+    _activo_cache = {}
+    def _item_activo(iid):
+        if not iid:
+            return True
+        if iid not in _activo_cache:
+            try:
+                ri = ml_request('get', f'https://api.mercadolibre.com/items/{iid}', access_token,
+                                params={'attributes': 'status'})
+                _activo_cache[iid] = (ri.status_code != 200) or ((ri.json() or {}).get('status') == 'active')
+            except Exception:
+                _activo_cache[iid] = True   # ante la duda, se muestra
+        return _activo_cache[iid]
     for q in qs:
         qid = q.get('id')
         if not qid:
             continue
         vistos.add(qid)
+        estado_q = 'UNANSWERED' if _item_activo(q.get('item_id')) else 'PAUSADA'
         existe = query_one("SELECT question_id FROM ml_preguntas WHERE question_id=%s", (qid,))
         if existe:
-            execute_db("UPDATE ml_preguntas SET status='UNANSWERED', synced_at=NOW() WHERE question_id=%s", (qid,))
+            execute_db("UPDATE ml_preguntas SET status=%s, synced_at=NOW() WHERE question_id=%s", (estado_q, qid))
             continue
         item_id = q.get('item_id')
         comprador = str(q.get('from', {}).get('id') or '')
@@ -19840,21 +19855,22 @@ def _sync_preguntas_inner(access_token=None):
             INSERT INTO ml_preguntas
                 (question_id, item_id, item_titulo, sku, precio, stock, tipo_publi, cuotas,
                  texto, comprador_id, comprador_nick, fecha_pregunta, historial, status, synced_at)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'UNANSWERED',NOW())
-            ON DUPLICATE KEY UPDATE status='UNANSWERED', synced_at=NOW(),
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())
+            ON DUPLICATE KEY UPDATE status=VALUES(status), synced_at=NOW(),
                 item_titulo=VALUES(item_titulo), sku=VALUES(sku), precio=VALUES(precio),
                 stock=VALUES(stock), tipo_publi=VALUES(tipo_publi), cuotas=VALUES(cuotas),
                 comprador_nick=VALUES(comprador_nick), historial=VALUES(historial)
         """, (qid, item_id, (ctx['titulo'] or '')[:255], ctx['sku'], ctx['precio'], ctx['stock'],
               ctx['tipo_publi'], ctx['cuotas'], q.get('text', ''), comprador, comprador_nick,
-              _parse_ml_datetime(q.get('date_created')), historial))
+              _parse_ml_datetime(q.get('date_created')), historial, estado_q))
         sugerida = _sugerir_respuesta(q.get('text', ''), ctx['sku'], ctx['titulo'], ctx['precio'],
                                       ctx['stock'], ctx['tipo_publi'], ctx['cuotas'])
         if sugerida:
             execute_db("UPDATE ml_preguntas SET respuesta_sugerida=%s WHERE question_id=%s", (sugerida, qid))
-        nuevas.append((q.get('text', '') or '', ctx.get('titulo') or ctx.get('sku') or ''))
+        if estado_q == 'UNANSWERED':   # las de publis pausadas no avisan
+            nuevas.append((q.get('text', '') or '', ctx.get('titulo') or ctx.get('sku') or ''))
     # Las que estaban pendientes en DB y ya no vienen sin responder -> respondidas/cerradas
-    pend = query_db("SELECT question_id FROM ml_preguntas WHERE status='UNANSWERED'") or []
+    pend = query_db("SELECT question_id FROM ml_preguntas WHERE status IN ('UNANSWERED','PAUSADA')") or []
     for r in pend:
         if r['question_id'] not in vistos:
             execute_db("UPDATE ml_preguntas SET status='ANSWERED' WHERE question_id=%s", (r['question_id'],))
@@ -19951,6 +19967,11 @@ def preguntas_responder(question_id):
             msg = r.json().get('message') or (r.text or '')[:200]
         except Exception:
             msg = 'error desconocido'
+        if 'must be active' in (msg or '').lower():
+            execute_db("UPDATE ml_preguntas SET status='PAUSADA' WHERE question_id=%s", (question_id,))
+            flash('⏸ La publicación no está activa (ML no deja responder). La pregunta queda oculta '
+                  'y vuelve a Pendientes sola cuando reactives la publi.', 'warning')
+            return redirect(url_for('preguntas'))
         flash(f'❌ ML rechazó la respuesta: {msg}', 'danger')
     return redirect(url_for('preguntas'))
 
