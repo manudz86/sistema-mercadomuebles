@@ -486,6 +486,27 @@ def inject_promo_3sin():
         return {'promo_3sin': False, 'promo_3sin_dias_txt': ''}
 
 
+# Navidad 2026 (sin promos, solo estética): banner navideño del jue 24 al lun 28 (vie/sáb
+# alterna con el de 3 cuotas) y lavado de cara navideño hasta el mar 29. El mié 30 vuelve
+# todo a lo normal solo. Vista previa: /tienda/?navidad_dia=2026-12-26
+_NAVIDAD_BANNER = ('2026-12-24', '2026-12-28')
+_NAVIDAD_TEMA = ('2026-12-24', '2026-12-29')
+
+
+@tienda_bp.context_processor
+def inject_navidad():
+    try:
+        from zoneinfo import ZoneInfo
+        hoy = datetime.now(ZoneInfo('America/Argentina/Buenos_Aires')).date().isoformat()
+    except Exception:
+        hoy = datetime.now().date().isoformat()
+    sim = (request.args.get('navidad_dia') or '').strip()
+    if len(sim) == 10 and sim[4] == '-' and sim[7] == '-' and sim.replace('-', '').isdigit():
+        hoy = sim
+    return {'navidad': _NAVIDAD_TEMA[0] <= hoy <= _NAVIDAD_TEMA[1],
+            'navidad_banner': _NAVIDAD_BANNER[0] <= hoy <= _NAVIDAD_BANNER[1]}
+
+
 _DIAS_SEMANA = ['lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábados', 'domingos']
 
 

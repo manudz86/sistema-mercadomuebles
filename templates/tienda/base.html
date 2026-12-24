@@ -41,6 +41,21 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;600;700&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/css/tienda.css">
+  {% if navidad %}
+  {# Lavado de cara navideño (inject_navidad en tienda_bp): solo colores y adornos, sin promos. #}
+  <style>
+    :root { --navy:#17402e; --navy-dark:#0e2b1f; --burgundy:#b3141f; --burg-lt:#c8202c; }
+    .site-header { border-bottom-color: transparent; }
+    .site-header::after {
+      content:""; position:absolute; left:0; right:0; bottom:-4px; height:4px; pointer-events:none;
+      background: repeating-linear-gradient(90deg, #b3141f 0 26px, #d4af37 26px 34px, #17402e 34px 60px, #d4af37 60px 68px);
+    }
+    .nav-ticker { background: linear-gradient(90deg, #0e2b1f, #17402e 50%, #0e2b1f) !important; border-bottom: 1px solid #d4af37; }
+    .nav-ticker .tk-sep { color: #d4af37 !important; }
+    .trust-banner-v2 { background: #f1f6f1 !important; }
+    .site-footer { border-top: 3px solid #d4af37; }
+  </style>
+  {% endif %}
   <link rel="icon" href="/static/img/favicon.ico" type="image/x-icon">
   <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
   <!-- iOS: ícono cuadrado para "Agregar a inicio" -->
@@ -82,7 +97,7 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
 
 {% if not hot_event.activo %}
 <!-- TICKER -->
-<div style="background:#1a1a2e; overflow:hidden; padding:6px 0; position:relative; z-index:200;">
+<div class="nav-ticker" style="background:#1a1a2e; overflow:hidden; padding:6px 0; position:relative; z-index:200;">
   <style>
     .tk-inner { display:flex; width:max-content; animation:tk-move 38s linear infinite; }
     .tk-inner:hover { animation-play-state:paused; }
@@ -98,9 +113,10 @@ height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
       ('🚀', 'Envíos en el día en CABA'),
       ('📦', 'Envíos a todo el país'),
     ] %}
+    {% if navidad %}{% set tk_items = [('🎄', '¡Felices fiestas!')] + tk_items %}{% endif %}
     {% for icon, text in tk_items * 5 %}
     <span class="tk-item">{{ icon }} {{ text }}</span>
-    <span class="tk-item tk-sep">·</span>
+    <span class="tk-item tk-sep">{{ '❄' if navidad else '·' }}</span>
     {% endfor %}
   </div>
 </div>
