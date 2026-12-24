@@ -10616,22 +10616,86 @@ def _promo_row(pr, camp_fechas=None):
     }
 
 
-def _cuotas_reales_map(access_token, mlas):
-    """{mla: 'texto cuotas'} con las cuotas reales de cada publi, en multiget de 20."""
-    from competencia_bp import _cuotas_publi, _campaign_from_tags
-    out = {}
-    for i in range(0, len(mlas), 20):
-        chunk = mlas[i:i + 20]
+_CUOTAS_CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'cuotas_publis_cache.json')
+_CUOTAS_CACHE_TTL = 6 * 3600
+_cuotas_cache_lock = threading.Lock()
+_cuotas_relleno_lock = threading.Lock()
+
+
+def _cuotas_cache_leer():
+    try:
+        with open(_CUOTAS_CACHE_PATH) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _cuotas_cache_guardar(nuevos):
+    """Mezcla {mla: texto} en el cache compartido entre workers (escritura atómica)."""
+    if not nuevos:
+        return
+    with _cuotas_cache_lock:
         try:
-            r = ml_items_multiget(chunk, access_token, attributes='id,listing_type_id,tags')
+            d = _cuotas_cache_leer()
+            ahora = time.time()
+            for m, c in nuevos.items():
+                d[m] = {'c': c, 't': ahora}
+            os.makedirs(os.path.dirname(_CUOTAS_CACHE_PATH), exist_ok=True)
+            tmp = f"{_CUOTAS_CACHE_PATH}.{os.getpid()}.tmp"
+            with open(tmp, 'w') as f:
+                json.dump(d, f)
+            os.replace(tmp, _CUOTAS_CACHE_PATH)
+        except Exception as e:
+            print(f"[PROMOS-ML] cache cuotas: {e}")
+
+
+def _cuotas_traer(access_token, mlas, hasta=None, guardar_cada=None):
+    """GET /items/{id} de cada publi (ML dio de baja el multiget → es 1 por 1, ~0,7 s c/u).
+    Corta al pasar `hasta` (epoch). Devuelve {mla: texto cuotas}."""
+    from competencia_bp import _cuotas_publi, _campaign_from_tags
+    out, parcial = {}, {}
+    for mla in mlas:
+        if hasta and time.time() > hasta:
+            break
+        try:
+            r = ml_request('get', f'https://api.mercadolibre.com/items/{mla}', access_token,
+                           params={'attributes': 'id,listing_type_id,tags'})
             if r.status_code != 200:
                 continue
-            for w in r.json():
-                b = w.get('body') or {}
-                if b.get('id'):
-                    out[b['id']] = _cuotas_publi(b.get('listing_type_id'), _campaign_from_tags(b.get('tags')))
+            b = r.json() or {}
+            out[mla] = parcial[mla] = _cuotas_publi(b.get('listing_type_id'), _campaign_from_tags(b.get('tags')))
         except Exception:
             continue
+        if guardar_cada and len(parcial) >= guardar_cada:
+            _cuotas_cache_guardar(parcial); parcial = {}
+    if guardar_cada:
+        _cuotas_cache_guardar(parcial)
+    return out
+
+
+def _cuotas_reales_map(access_token, mlas, presupuesto_s=20):
+    """{mla: 'texto cuotas'} con las cuotas reales de cada publi.
+    Usa un cache compartido de 6 h; lo que falta lo trae durante `presupuesto_s` segundos y
+    el resto lo sigue trayendo en segundo plano (si no, una campaña de 1.200 publis tardaba
+    ~14 min y nginx cortaba con 504). Las que faltan no vienen en el dict."""
+    cache = _cuotas_cache_leer()
+    ahora = time.time()
+    out = {m: cache[m]['c'] for m in mlas
+           if isinstance(cache.get(m), dict) and ahora - (cache[m].get('t') or 0) < _CUOTAS_CACHE_TTL}
+    faltan = [m for m in mlas if m not in out]
+    if faltan:
+        nuevos = _cuotas_traer(access_token, faltan, hasta=ahora + presupuesto_s)
+        _cuotas_cache_guardar(nuevos)
+        out.update(nuevos)
+        resto = [m for m in faltan if m not in nuevos]
+        if resto and _cuotas_relleno_lock.acquire(blocking=False):
+            def _rellenar():
+                try:
+                    _cuotas_traer(access_token, resto, guardar_cada=25)
+                finally:
+                    _cuotas_relleno_lock.release()
+            threading.Thread(target=_rellenar, daemon=True).start()
     return out
 
 
@@ -10763,6 +10827,10 @@ def promociones_ml_campania():
     items = [it for it in items if it.get('id') in mapa]
     costos = _costos_map([mapa[it['id']] for it in items])
     cuotas = _cuotas_reales_map(access_token, [it['id'] for it in items])
+    _sin_cuotas = sum(1 for it in items if it['id'] not in cuotas)
+    if _sin_cuotas:
+        flash(f'⏳ Las cuotas de {_sin_cuotas} publicaciones se están cargando en segundo plano '
+              f'(ML las da de a una). Volvé a abrir la campaña en unos minutos para verlas.', 'info')
     _camp_fechas = {c['id']: {'inicio': c.get('f_inicio'), 'fin': c.get('f_fin'),
                               'deadline': c.get('f_deadline')} for c in campanias}
     filas = []
